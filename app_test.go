@@ -528,6 +528,50 @@ func TestUnlinkSSO(t *testing.T) {
 	linked("3")
 }
 
+func TestAdminResetsPasswords(t *testing.T) {
+	a := testApp(t)
+	hash, err := passwordHash("original-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO users VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
+		INSERT INTO identities VALUES('https://id.example.test','three',3);`, hash, hash); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	login := func(username, password string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return request(t, h, "POST", "/api/auth/login", `{"username":"`+username+`","password":"`+password+`"}`, nil, status)
+	}
+	owner := sessionFrom(t, login("owner", "original-password", 204))
+	member := sessionFrom(t, login("member", "original-password", 204))
+	const replacement = `{"password":"replacement-password"}`
+	request(t, h, "PUT", "/api/admin/users/2/password", replacement, nil, 401)
+	request(t, h, "PUT", "/api/admin/users/3/password", replacement, member, 403)
+	request(t, h, "PUT", "/api/admin/users/2/password", `{"password":"short"}`, owner, 400)
+	request(t, h, "PUT", "/api/admin/users/99/password", replacement, owner, 404)
+	request(t, h, "PUT", "/api/admin/users/1/password", replacement, owner, 403)
+	request(t, h, "GET", "/api/lists", "", member, 200)
+
+	request(t, h, "PUT", "/api/admin/users/2/password", replacement, owner, 204)
+	request(t, h, "GET", "/api/lists", "", member, 401)
+	login("member", "original-password", 401)
+	login("member", "replacement-password", 204)
+
+	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 409)
+	request(t, h, "PUT", "/api/admin/users/3/password", replacement, owner, 204)
+	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 204)
+	login("sso-only", "replacement-password", 204)
+
+	// An SSO-only administrator can add a password without being signed out.
+	if _, err := a.db.Exec(`UPDATE users SET password=NULL WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	request(t, h, "PUT", "/api/admin/users/1/password", replacement, owner, 204)
+	request(t, h, "GET", "/api/lists", "", owner, 200)
+	login("owner", "replacement-password", 204)
+}
+
 func TestDeletingAdminUserEndsAccessAndBlocksSSORegistration(t *testing.T) {
 	a := testApp(t)
 	hash, err := passwordHash("user-delete-test")

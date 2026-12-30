@@ -70,3 +70,51 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 	_, err = tx.Exec(`DELETE FROM users WHERE id=?`, id)
 	finish(w, tx, err)
 }
+
+// resetUserPassword sets a user's password and signs them out everywhere. It also gives SSO-only accounts a password.
+func (a *app) resetUserPassword(w http.ResponseWriter, r *http.Request, actor account) {
+	id, ok := pathID(w, r, "user")
+	if !ok {
+		return
+	}
+	var input struct{ Password string }
+	if !decode(w, r, &input) {
+		return
+	}
+	if !passwordLengthAllowed(input.Password) {
+		problem(w, 400, "Use at least 10 characters and at most 256 bytes.")
+		return
+	}
+	if actor.ID == id && actor.HasPassword {
+		problem(w, 403, "Change your own password under Settings > User Details.")
+		return
+	}
+	hash, err := passwordHash(input.Password)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	var changed int64
+	err = tx.QueryRow(`UPDATE users SET password=? WHERE id=? RETURNING id`, hash, id).Scan(&changed)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "User not found")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	// Keep the administrator signed in when they add a password to their own account.
+	current := ""
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		current = tokenHash(cookie.Value)
+	}
+	_, err = tx.Exec(`DELETE FROM sessions WHERE user_id=? AND token<>?`, id, current)
+	finish(w, tx, err)
+}

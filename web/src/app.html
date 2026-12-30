@@ -157,9 +157,13 @@
             <tr>
               <td>{{ user.username }}</td><td>{{ user.admin ? 'Administrator' : 'Member' }}</td>
               <td>{{ user.hasPassword ? (user.hasOidc ? 'Password + SSO' : 'Password') : (user.hasOidc ? 'SSO' : '—') }}</td>
-              <td><div class="user-actions">@if (user.hasOidc) {
-                <button type="button" class="text-button" [disabled]="busy || !canUnlinkSSO(user)" [attr.aria-label]="'Unlink SSO for ' + user.username"
-                  [title]="canUnlinkSSO(user) ? '' : 'SSO is the only way this account can sign in'" (click)="confirmUnlinkSSO(user)">Unlink SSO</button>
+              <td><div class="user-actions">@if (canResetPassword(user)) {
+                <button type="button" class="text-button" [disabled]="busy" [attr.aria-label]="(user.hasPassword ? 'Reset password for ' : 'Set password for ') + user.username"
+                  (click)="confirmResetPassword(user)">{{ user.hasPassword ? 'Reset Password' : 'Set Password' }}</button>
+              }
+              @if (user.hasOidc) {
+                <button type="button" class="text-button" [disabled]="busy || !session.password" [attr.aria-label]="'Unlink SSO for ' + user.username"
+                  [title]="session.password ? '' : 'Enable username and password sign-in under SSO Providers first'" (click)="confirmUnlinkSSO(user)">Unlink SSO</button>
               }
               @if (!user.admin) {
                 <button type="button" class="text-button delete" [disabled]="busy" [attr.aria-label]="'Delete ' + user.username" (click)="confirmDeleteUser(user)">Delete</button>
@@ -814,11 +818,25 @@
         <p>This account will sign in with its app password only. To use SSO again, link it from Settings first. Signing in with SSO before linking may create a separate account.</p>
         @if (screen !== 'admin') {
           <label>Current password <input name="unlinkPassword" type="password" autocomplete="current-password" [(ngModel)]="currentPassword" required></label>
+        } @else if (!user.hasPassword) {
+          <p>This account has no app password. Set one so it can still sign in, then share it with the user. They will be signed out.</p>
+          <label>New password <input name="unlinkNewPassword" type="password" autocomplete="new-password" [(ngModel)]="nextPassword" minlength="10" maxlength="256" required></label>
+          <label>Confirm new password <input name="unlinkNewConfirmPassword" type="password" autocomplete="new-password" [(ngModel)]="confirmPassword" minlength="10" maxlength="256" required></label>
         }
         <div class="actions delete-confirmation">
           <button class="danger" [disabled]="busy || (screen !== 'admin' && !currentPassword)">Unlink SSO</button>
           <button class="secondary" type="button" [disabled]="busy" (click)="dismissAccountModal()">Cancel</button>
         </div>
+      </form>
+    </tracker-modal>
+  }
+  @if (accountModal === 'reset-password' && userToReset; as user) {
+    <tracker-modal [title]="(user.hasPassword ? 'Reset Password for ' : 'Set Password for ') + user.username" [busy]="busy" [error]="error" (dismiss)="dismissAccountModal()">
+      <form (ngSubmit)="resetPassword()">
+        <p>Share the new password with the user. This ends their active sessions.</p>
+        <label>New password <input name="resetPassword" type="password" autocomplete="new-password" [(ngModel)]="nextPassword" minlength="10" maxlength="256" required></label>
+        <label>Confirm new password <input name="resetConfirmPassword" type="password" autocomplete="new-password" [(ngModel)]="confirmPassword" minlength="10" maxlength="256" required></label>
+        <div class="actions"><button class="primary" [disabled]="busy">{{ user.hasPassword ? 'Reset Password' : 'Set Password' }}</button><button class="secondary" type="button" [disabled]="busy" (click)="dismissAccountModal()">Cancel</button></div>
       </form>
     </tracker-modal>
   }

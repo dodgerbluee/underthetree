@@ -115,7 +115,7 @@ class App implements OnInit {
   screen: 'home' | 'settings' | 'admin' = 'home';
   settingsTab: 'general' | 'account' | 'tax' = 'general';
   adminTab: 'users' | 'sso' = 'users';
-  accountModal: 'username' | 'password' | 'avatar' | 'user' | 'sso' | 'delete-user' | 'unlink-sso' | null = null;
+  accountModal: 'username' | 'password' | 'avatar' | 'user' | 'sso' | 'delete-user' | 'unlink-sso' | 'reset-password' | null = null;
   accountPreferences?: AccountPreferences;
   taxSettings?: TaxSettings;
   taxRate: number | null = null;
@@ -130,6 +130,7 @@ class App implements OnInit {
   adminUsers: Account[] = [];
   userToDelete?: Account;
   userToUnlink?: Account;
+  userToReset?: Account;
   readonly themeOptions: Theme[] = ['light', 'dark', 'system'];
   linkPassword = '';
   loginSettings?: LoginSettings;
@@ -401,8 +402,40 @@ class App implements OnInit {
     this.error = '';
     this.notice = '';
     this.currentPassword = '';
+    this.nextPassword = '';
+    this.confirmPassword = '';
     this.userToUnlink = user;
     this.accountModal = 'unlink-sso';
+  }
+
+  canResetPassword(user: Account) { return user.id !== this.session?.user?.id || !user.hasPassword; }
+
+  confirmResetPassword(user: Account) {
+    this.error = '';
+    this.notice = '';
+    this.nextPassword = '';
+    this.confirmPassword = '';
+    this.userToReset = user;
+    this.accountModal = 'reset-password';
+  }
+
+  private async setUserPassword(user: Account) {
+    if (this.nextPassword !== this.confirmPassword) throw new Error('The new passwords do not match.');
+    await api('/admin/users/' + user.id + '/password', 'PUT', { password: this.nextPassword });
+    this.adminUsers = this.adminUsers.map(item => item.id === user.id ? { ...item, hasPassword: true } : item);
+    if (this.session?.user?.id === user.id) {
+      this.session = { ...this.session, user: { ...this.session.user, hasPassword: true } };
+    }
+  }
+
+  resetPassword() {
+    const user = this.userToReset;
+    if (!user) return;
+    return this.act(async () => {
+      await this.setUserPassword(user);
+      this.dismissAccountModal();
+      this.notice = 'Password ' + (user.hasPassword ? 'reset' : 'set') + ' for ' + user.username + '.';
+    });
   }
 
   unlinkSSO() {
@@ -410,6 +443,11 @@ class App implements OnInit {
     if (!user) return;
     return this.act(async () => {
       if (this.screen === 'admin') {
+        if (!user.hasPassword) {
+          await this.setUserPassword(user);
+          // If unlinking fails, a retry must not ask for the password again.
+          this.userToUnlink = { ...user, hasPassword: true };
+        }
         await api('/admin/users/' + user.id + '/sso', 'DELETE');
         this.adminUsers = this.adminUsers.map(item => item.id === user.id ? { ...item, hasOidc: false } : item);
       } else {
@@ -426,6 +464,7 @@ class App implements OnInit {
   dismissAccountModal() {
     this.accountModal = null;
     this.userToUnlink = undefined;
+    this.userToReset = undefined;
     this.userToDelete = undefined;
     this.currentPassword = '';
     this.nextPassword = '';
