@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -240,6 +241,33 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	start := request(t, h, "GET", "/api/auth/oidc", "", nil, 302)
 	if got := callback(start, start.Header().Get("Location"), nil); got != "/" {
 		t.Fatalf("OIDC sign-in: %s", got)
+	}
+	relink := func(want string) {
+		t.Helper()
+		link := request(t, h, "POST", "/api/auth/oidc/link", `{"password":"1234567890"}`, local, 200)
+		if err := json.Unmarshal(link.Body.Bytes(), &destination); err != nil {
+			t.Fatal(err)
+		}
+		if got := callback(link, destination.URL, local); got != want {
+			t.Fatalf("relink: got %s, want %s", got, want)
+		}
+	}
+	// SSO sign-in after unlinking creates a duplicate; deleting it must allow linking again.
+	request(t, h, "DELETE", "/api/account/sso", `{"password":"1234567890"}`, local, 204)
+	current, err := a.settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := a.oidcAccount(context.Background(), current, issuer, subject, "duplicate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relink("/?link=used")
+	request(t, h, "DELETE", fmt.Sprintf("/api/admin/users/%d", duplicate), `{"username":"duplicate"}`, local, 204)
+	relink("/?link=ok")
+	start = request(t, h, "GET", "/api/auth/oidc", "", nil, 302)
+	if got := callback(start, start.Header().Get("Location"), nil); got != "/" {
+		t.Fatalf("OIDC sign-in after relinking: %s", got)
 	}
 	request(t, h, "PUT", "/api/admin/login", `{"revision":1,"password":false,"enabled":true,"autoRegister":false,"name":"Family SSO",
   "issuer":"`+issuer+`","clientId":"test-client"}`, local, 204)

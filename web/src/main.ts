@@ -223,7 +223,8 @@ class App implements OnInit {
       await this.loadSession();
       const params = new URLSearchParams(location.search);
       if (params.get('signin') === 'failed') this.error = 'SSO sign-in failed. Please try again.';
-      if (params.get('link') === 'failed') this.error = 'The SSO account could not be linked. It may already be linked to a different app account.';
+      if (params.get('link') === 'failed') this.error = 'The SSO account could not be linked. Please try again.';
+      if (params.get('link') === 'used') this.error = 'That SSO login already belongs to another app account. An administrator can unlink or delete that account under Admin > Users, then you can link again.';
       if (params.get('link') === 'ok') this.notice = 'Your SSO account is linked.';
       if (location.search) history.replaceState(null, '', location.pathname);
     });
