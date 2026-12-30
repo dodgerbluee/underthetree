@@ -127,6 +127,7 @@ func (a *app) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/login/test", a.requireAdmin(a.testLoginProvider))
 	mux.HandleFunc("GET /api/admin/users", a.requireAdmin(a.listAdminUsers))
 	mux.HandleFunc("DELETE /api/admin/users/{user}", a.requireAdmin(a.deleteAdminUser))
+	mux.HandleFunc("PUT /api/admin/users/{user}/password", a.requireAdmin(a.resetUserPassword))
 	mux.HandleFunc("DELETE /api/admin/users/{user}/sso", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, _ account) {
 		if id, ok := pathID(w, r, "user"); ok {
 			a.unlinkSSO(w, r, id)
