@@ -6,18 +6,13 @@ import (
 	"net/http"
 )
 
-type adminUser struct {
-	account
-	HasOIDC bool `json:"hasOidc"`
-}
-
 func (a *app) listAdminUsers(w http.ResponseWriter, r *http.Request, _ account) {
 	rows, err := a.db.QueryContext(r.Context(), `SELECT id, username,
 		EXISTS(SELECT 1 FROM instance_admin WHERE user_id=users.id),
 		password IS NOT NULL,
 		EXISTS(SELECT 1 FROM identities WHERE user_id=users.id)
 		FROM users ORDER BY username`)
-	users, err := collect(rows, err, func(row *sql.Rows, user *adminUser) error {
+	users, err := collect(rows, err, func(row *sql.Rows, user *account) error {
 		return row.Scan(&user.ID, &user.Username, &user.Admin, &user.HasPassword, &user.HasOIDC)
 	})
 	result(w, users, err)

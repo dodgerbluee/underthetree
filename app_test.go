@@ -453,6 +453,53 @@ func TestGiftPlacementSplitsDuplicatesAndMoves(t *testing.T) {
 	request(t, h, "POST", path, `{"name":"Invalid","status":"Idea","recipients":[{"recipient":"Alex","groupId":3}]}`, alice, 403)
 }
 
+func TestUnlinkSSO(t *testing.T) {
+	a := testApp(t)
+	hash, err := passwordHash("unlink-sso-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO users VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
+		INSERT INTO identities VALUES('https://id.example.test','one',1),('https://id.example.test','two',2),('https://id.example.test','three',3);`, hash, hash); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	login := func(username string) *http.Cookie {
+		return sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"`+username+`","password":"unlink-sso-test"}`, nil, 204))
+	}
+	owner, member := login("owner"), login("member")
+	linked := func(want string) {
+		t.Helper()
+		var got string
+		if err := a.db.QueryRow(`SELECT COALESCE(group_concat(user_id),'') FROM (SELECT user_id FROM identities ORDER BY user_id)`).Scan(&got); err != nil || got != want {
+			t.Fatalf("linked users: got %q, want %q (%v)", got, want, err)
+		}
+	}
+	const own, password = "/api/account/sso", `{"password":"unlink-sso-test"}`
+	request(t, h, "DELETE", own, password, nil, 401)
+	request(t, h, "DELETE", own, `{"password":"wrong"}`, member, 400)
+	request(t, h, "DELETE", "/api/admin/users/1/sso", "", member, 403)
+	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 409)
+	if _, err := a.db.Exec(`INSERT INTO login_settings(id,password_enabled,oidc_enabled) VALUES(1,0,1)`); err != nil {
+		t.Fatal(err)
+	}
+	request(t, h, "DELETE", own, password, member, 409)
+	request(t, h, "DELETE", "/api/admin/users/2/sso", "", owner, 409)
+	linked("1,2,3")
+	if _, err := a.db.Exec(`UPDATE login_settings SET password_enabled=1`); err != nil {
+		t.Fatal(err)
+	}
+	request(t, h, "DELETE", own, password, member, 204)
+	linked("1,3")
+	session := request(t, h, "GET", "/api/auth/session", "", member, 200)
+	if !strings.Contains(session.Body.String(), `"hasOidc":false`) {
+		t.Fatal(session.Body.String())
+	}
+	request(t, h, "DELETE", own, password, member, 404)
+	request(t, h, "DELETE", "/api/admin/users/1/sso", "", owner, 204)
+	linked("3")
+}
+
 func TestDeletingAdminUserEndsAccessAndBlocksSSORegistration(t *testing.T) {
 	a := testApp(t)
 	hash, err := passwordHash("user-delete-test")

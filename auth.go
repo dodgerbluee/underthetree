@@ -168,6 +168,7 @@ type account struct {
 	Username    string `json:"username"`
 	Admin       bool   `json:"admin"`
 	HasPassword bool   `json:"hasPassword"`
+	HasOIDC     bool   `json:"hasOidc"`
 }
 
 func (a *app) currentUser(r *http.Request) (account, error) {
@@ -176,8 +177,8 @@ func (a *app) currentUser(r *http.Request) (account, error) {
 	if err != nil {
 		return user, sql.ErrNoRows
 	}
-	err = a.db.QueryRowContext(r.Context(), `SELECT users.id, username, EXISTS(SELECT 1 FROM instance_admin WHERE user_id=users.id), users.password IS NOT NULL FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?`,
-		tokenHash(cookie.Value), time.Now().Unix()).Scan(&user.ID, &user.Username, &user.Admin, &user.HasPassword)
+	err = a.db.QueryRowContext(r.Context(), `SELECT users.id, username, EXISTS(SELECT 1 FROM instance_admin WHERE user_id=users.id), users.password IS NOT NULL, EXISTS(SELECT 1 FROM identities WHERE user_id=users.id) FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?`,
+		tokenHash(cookie.Value), time.Now().Unix()).Scan(&user.ID, &user.Username, &user.Admin, &user.HasPassword, &user.HasOIDC)
 	return user, err
 }
 
@@ -386,6 +387,49 @@ func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, map[string]string{"url": destination})
+}
+
+func (a *app) unlinkOwnSSO(w http.ResponseWriter, r *http.Request, user account) {
+	var input struct{ Password string }
+	if !decode(w, r, &input) {
+		return
+	}
+	if user.HasPassword {
+		if _, ok := a.confirmAccountPassword(w, r, user.ID, input.Password); !ok {
+			return
+		}
+	}
+	a.unlinkSSO(w, r, user.ID)
+}
+
+// unlinkSSO removes a user's SSO identities, provided they can still sign in with a password.
+func (a *app) unlinkSSO(w http.ResponseWriter, r *http.Request, userID int64) {
+	res, err := a.db.ExecContext(r.Context(), `DELETE FROM identities WHERE user_id=?
+  AND EXISTS(SELECT 1 FROM users WHERE id=? AND password IS NOT NULL)
+  AND COALESCE((SELECT password_enabled FROM login_settings WHERE id=1),1)`, userID, userID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	removed, err := res.RowsAffected()
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if removed > 0 {
+		w.WriteHeader(204)
+		return
+	}
+	var linked bool
+	if err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM identities WHERE user_id=?)`, userID).Scan(&linked); err != nil {
+		serverError(w, err)
+		return
+	}
+	if linked {
+		problem(w, 409, "SSO is the only way this account can sign in, so it cannot be unlinked.")
+		return
+	}
+	problem(w, 404, "This account has no linked SSO sign-in.")
 }
 
 func (a *app) oidcDestination(w http.ResponseWriter, r *http.Request, s loginSettings, session string) (string, error) {
