@@ -142,6 +142,7 @@ body:has(.tracker-dialog[open]) { overflow: hidden; }
 .settings-help { font-size: .86rem; margin-top: .35rem; }
 .settings-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .settings-table th, .settings-table td { padding: .55rem .45rem; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; }
+.user-actions { display: flex; flex-wrap: wrap; gap: .3rem .75rem; }
 .enabled-status { color: var(--evergreen); font-weight: 650; }
 @media (max-width: 720px) {
   .avatar-menu { top: calc(100% + 5px); max-width: min(260px, 86vw); }

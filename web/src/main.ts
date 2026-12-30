@@ -14,8 +14,7 @@ type Theme = 'system' | 'light' | 'dark';
 type Role = 'owner' | 'viewer' | 'editor';
 const milestones = ['Purchased', 'Received', 'Wrapped'] as const;
 type GiftStatus = 'Idea' | (typeof milestones)[number] | 'Wish List' | 'Unspecified';
-interface Account { id: number; username: string; admin: boolean; hasPassword: boolean }
-interface AdminUser extends Account { hasOidc: boolean }
+interface Account { id: number; username: string; admin: boolean; hasPassword: boolean; hasOidc: boolean }
 interface Session { user: Account | null; password: boolean; oidc: boolean; providerName: string; setup: boolean }
 interface TaxSettings { ratePpm: number | null }
 interface AccountPreferences { theme: Theme | null; hasAvatar: boolean }
@@ -116,7 +115,7 @@ class App implements OnInit {
   screen: 'home' | 'settings' | 'admin' = 'home';
   settingsTab: 'general' | 'account' | 'tax' = 'general';
   adminTab: 'users' | 'sso' = 'users';
-  accountModal: 'username' | 'password' | 'avatar' | 'user' | 'sso' | 'delete-user' | null = null;
+  accountModal: 'username' | 'password' | 'avatar' | 'user' | 'sso' | 'delete-user' | 'unlink-sso' | null = null;
   accountPreferences?: AccountPreferences;
   taxSettings?: TaxSettings;
   taxRate: number | null = null;
@@ -128,8 +127,9 @@ class App implements OnInit {
   confirmPassword = '';
   avatarFile?: File;
   selectedTheme: Theme = 'system';
-  adminUsers: AdminUser[] = [];
-  userToDelete?: AdminUser;
+  adminUsers: Account[] = [];
+  userToDelete?: Account;
+  userToUnlink?: Account;
   readonly themeOptions: Theme[] = ['light', 'dark', 'system'];
   linkPassword = '';
   loginSettings?: LoginSettings;
@@ -375,7 +375,7 @@ class App implements OnInit {
     this.accountModal = modal;
   }
 
-  confirmDeleteUser(user: AdminUser) {
+  confirmDeleteUser(user: Account) {
     if (user.admin) return;
     this.error = '';
     this.notice = '';
@@ -394,8 +394,37 @@ class App implements OnInit {
     });
   }
 
+  canUnlinkSSO(user: Account) { return user.hasPassword && !!this.session?.password; }
+
+  confirmUnlinkSSO(user: Account) {
+    this.error = '';
+    this.notice = '';
+    this.currentPassword = '';
+    this.userToUnlink = user;
+    this.accountModal = 'unlink-sso';
+  }
+
+  unlinkSSO() {
+    const user = this.userToUnlink;
+    if (!user) return;
+    return this.act(async () => {
+      if (this.screen === 'admin') {
+        await api('/admin/users/' + user.id + '/sso', 'DELETE');
+        this.adminUsers = this.adminUsers.map(item => item.id === user.id ? { ...item, hasOidc: false } : item);
+      } else {
+        await api('/account/sso', 'DELETE', { password: this.currentPassword });
+      }
+      if (this.session?.user?.id === user.id) {
+        this.session = { ...this.session, user: { ...this.session.user, hasOidc: false } };
+      }
+      this.dismissAccountModal();
+      this.notice = 'SSO was unlinked from ' + user.username + '.';
+    });
+  }
+
   dismissAccountModal() {
     this.accountModal = null;
+    this.userToUnlink = undefined;
     this.userToDelete = undefined;
     this.currentPassword = '';
     this.nextPassword = '';
@@ -467,7 +496,7 @@ class App implements OnInit {
     if (!this.session?.user?.admin) return;
     return this.act(async () => {
       [this.adminUsers, this.loginSettings] = await Promise.all([
-        api<AdminUser[]>('/admin/users'), api<LoginSettings>('/admin/login')
+        api<Account[]>('/admin/users'), api<LoginSettings>('/admin/login')
       ]);
       this.screen = 'admin';
       this.adminTab = 'users';
@@ -502,7 +531,7 @@ class App implements OnInit {
     return this.act(async () => {
       await api('/admin/users', 'POST', { username, password });
       form.reset();
-      this.adminUsers = await api<AdminUser[]>('/admin/users');
+      this.adminUsers = await api<Account[]>('/admin/users');
       this.dismissAccountModal();
       this.notice = 'User created.';
     });

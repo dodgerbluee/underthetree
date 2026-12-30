@@ -131,7 +131,14 @@
         @if (session.user.hasPassword) {
           <div class="settings-row"><span>Password</span><button class="secondary" [disabled]="busy" (click)="openAccountModal('password')">Change Password</button></div>
         }
-        @if (session.oidc && session.password && session.user.hasPassword) {
+        @if (session.user.hasOidc) {
+          <div class="settings-row">
+            <div><span>Single sign-on</span>
+              @if (!canUnlinkSSO(session.user)) { <p class="muted settings-help">SSO is your only way to sign in, so it can't be unlinked.</p> }
+            </div>
+            <button class="secondary" [disabled]="busy || !canUnlinkSSO(session.user)" (click)="confirmUnlinkSSO(session.user)">Unlink SSO</button>
+          </div>
+        } @else if (session.oidc && session.password && session.user.hasPassword) {
           <div class="settings-row"><span>Single sign-on</span><button class="secondary" [disabled]="busy" (click)="linking = true">Link {{ session.providerName }}</button></div>
         }
       </section>
@@ -150,9 +157,13 @@
             <tr>
               <td>{{ user.username }}</td><td>{{ user.admin ? 'Administrator' : 'Member' }}</td>
               <td>{{ user.hasPassword ? (user.hasOidc ? 'Password + SSO' : 'Password') : (user.hasOidc ? 'SSO' : '—') }}</td>
-              <td>@if (!user.admin) {
+              <td><div class="user-actions">@if (user.hasOidc) {
+                <button type="button" class="text-button" [disabled]="busy || !canUnlinkSSO(user)" [attr.aria-label]="'Unlink SSO for ' + user.username"
+                  [title]="canUnlinkSSO(user) ? '' : 'SSO is the only way this account can sign in'" (click)="confirmUnlinkSSO(user)">Unlink SSO</button>
+              }
+              @if (!user.admin) {
                 <button type="button" class="text-button delete" [disabled]="busy" [attr.aria-label]="'Delete ' + user.username" (click)="confirmDeleteUser(user)">Delete</button>
-              }</td>
+              }</div></td>
             </tr>
           }</tbody>
         </table>
@@ -795,6 +806,20 @@
         <button class="danger" type="button" [disabled]="busy" (click)="deleteUser()">Delete account</button>
         <button class="secondary" type="button" [disabled]="busy" (click)="dismissAccountModal()">Cancel</button>
       </div>
+    </tracker-modal>
+  }
+  @if (accountModal === 'unlink-sso' && userToUnlink; as user) {
+    <tracker-modal [title]="'Unlink SSO from ' + user.username + '?'" [busy]="busy" [error]="error" (dismiss)="dismissAccountModal()">
+      <form (ngSubmit)="unlinkSSO()">
+        <p>This account will sign in with its app password only. To use SSO again, link it from Settings first. Signing in with SSO before linking may create a separate account.</p>
+        @if (screen !== 'admin') {
+          <label>Current password <input name="unlinkPassword" type="password" autocomplete="current-password" [(ngModel)]="currentPassword" required></label>
+        }
+        <div class="actions delete-confirmation">
+          <button class="danger" [disabled]="busy || (screen !== 'admin' && !currentPassword)">Unlink SSO</button>
+          <button class="secondary" type="button" [disabled]="busy" (click)="dismissAccountModal()">Cancel</button>
+        </div>
+      </form>
     </tracker-modal>
   }
   @if (accountModal === 'user') {

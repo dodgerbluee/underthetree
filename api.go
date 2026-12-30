@@ -107,6 +107,7 @@ func (a *app) registerAPI(mux *http.ServeMux) {
 	auth("DELETE /api/account/avatar", a.updateAvatar)
 	auth("PUT /api/account/username", a.updateUsername)
 	auth("PUT /api/account/password", a.updatePassword)
+	auth("DELETE /api/account/sso", a.unlinkOwnSSO)
 	auth("GET /api/lists", a.listIndex)
 	auth("POST /api/lists", a.createList)
 	auth("GET /api/groups", a.groups)
