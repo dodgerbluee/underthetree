@@ -27,6 +27,7 @@ const sessionCookie = "gift_session"
 const loginCookie = "gift_oidc"
 
 var errLoginSettingsChanged = errors.New("sign-in settings changed")
+var errIdentityInUse = errors.New("SSO identity belongs to another account")
 
 type authConfig struct {
 	origin   string
@@ -523,14 +524,13 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if linkUser.ID != 0 {
-		var id int64
-		err := a.db.QueryRowContext(ctx, `INSERT INTO identities(issuer,subject,user_id)
-   SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM login_settings WHERE id=1 AND revision=?)
-   AND EXISTS(SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?)
-   AND NOT EXISTS(SELECT 1 FROM blocked_oidc_identities WHERE issuer=? AND subject=?)
-   ON CONFLICT(issuer,subject) DO UPDATE SET user_id=excluded.user_id WHERE identities.user_id=excluded.user_id
-   RETURNING user_id`, identity.Issuer, identity.Subject, linkUser.ID, s.Revision, parts[3], linkUser.ID, time.Now().Unix(), identity.Issuer, identity.Subject).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
+		err := a.linkIdentity(ctx, s.Revision, parts[3], linkUser.ID, identity.Issuer, identity.Subject)
+		if errors.Is(err, errIdentityInUse) {
+			failure = "/?link=used"
+			redirectError()
+			return
+		}
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errLoginSettingsChanged) {
 			redirectError()
 			return
 		}
@@ -558,6 +558,37 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// linkIdentity attaches an SSO identity to a signed-in user who confirmed their password.
+// Deleting an account blocks its identity from registering again; an explicit link lifts that block.
+func (a *app) linkIdentity(ctx context.Context, revision int64, session string, userID int64, issuer, subject string) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkLoginRevision(tx, revision); err != nil {
+		return err
+	}
+	var active int
+	if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?`, session, userID, time.Now().Unix()).Scan(&active); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO identities(issuer,subject,user_id) VALUES (?,?,?) ON CONFLICT(issuer,subject) DO NOTHING`, issuer, subject, userID); err != nil {
+		return err
+	}
+	var owner int64
+	if err := tx.QueryRow(`SELECT user_id FROM identities WHERE issuer=? AND subject=?`, issuer, subject).Scan(&owner); err != nil {
+		return err
+	}
+	if owner != userID {
+		return errIdentityInUse
+	}
+	if _, err := tx.Exec(`DELETE FROM blocked_oidc_identities WHERE issuer=? AND subject=?`, issuer, subject); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject, preferred string) (int64, error) {
