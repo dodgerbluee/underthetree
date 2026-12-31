@@ -33,7 +33,7 @@ The client secret is encrypted with `secret.key`, a file created beside the data
 
 ## Users and sign-in limits
 
-**Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. Someone who owns gift lists can be disabled but not deleted.
+**Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Making someone an instance admin or setting their password asks for your own password. An admin without one needs another admin, or the reset command under [Run locally](#run-locally), to set it first. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. Someone who owns gift lists can be disabled but not deleted.
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
 
@@ -49,7 +49,7 @@ Run a dry run first. It reports source cells whose prices or assignments need re
 
 After reviewing the report, repeat each desired command with `-owner alice -commit` before the workbook path. Use the actual app username for the owner. Import inserts gifts into **Kids** and **Extended Family** as applicable. New lists start private. Rerunning the same import leaves existing source rows untouched. The importer preserves gift numbers and leaves ambiguous prices and purchase status unspecified. It reports subtotal, placeholder, and supplemental note cells that need manual review.
 
-The 2026 workbook’s Sanders tab repeats the 2025 gift entries. If that tab is a carryover, use `-sheet Kids` for the 2026 import.
+The 2026 workbook’s Family tab repeats the 2025 gift entries. If that tab is a carryover, use `-sheet Kids` for the 2026 import.
 
 ## Deploy with Portainer
 
