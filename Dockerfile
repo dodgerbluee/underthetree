@@ -19,7 +19,7 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w -X main.version=$VERSION -X main.sourceURL=$SOURCE_URL" -o /out/christmas .
 
 FROM alpine:3.25
-RUN apk add --no-cache ca-certificates tzdata su-exec && adduser -D -H -u 10001 app && mkdir /data && chown app:app /data
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata su-exec && adduser -D -H -u 10001 app && mkdir /data && chown app:app /data
 WORKDIR /app
 COPY --from=backend /out/christmas /usr/local/bin/christmas
 COPY --from=frontend /src/web/dist/gift-tracker/browser /app/web
