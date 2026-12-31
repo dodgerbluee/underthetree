@@ -3,18 +3,13 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 )
 
 func (a *app) listAdminUsers(w http.ResponseWriter, r *http.Request, _ account) {
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id, username,
-		EXISTS(SELECT 1 FROM instance_admin WHERE user_id=users.id),
-		password IS NOT NULL,
-		EXISTS(SELECT 1 FROM identities WHERE user_id=users.id)
-		FROM users ORDER BY username`)
-	users, err := collect(rows, err, func(row *sql.Rows, user *account) error {
-		return row.Scan(&user.ID, &user.Username, &user.Admin, &user.HasPassword, &user.HasOIDC)
-	})
+	rows, err := a.db.QueryContext(r.Context(), `SELECT `+accountColumns+` FROM users ORDER BY username`)
+	users, err := collect(rows, err, func(row *sql.Rows, user *account) error { return row.Scan(user.fields()...) })
 	result(w, users, err)
 }
 
@@ -34,10 +29,10 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 	}
 	defer tx.Rollback()
 	var username string
-	var admin, ownsData bool
-	err = tx.QueryRow(`SELECT username, EXISTS(SELECT 1 FROM instance_admin WHERE user_id=users.id),
+	var ownsData bool
+	err = tx.QueryRow(`SELECT username,
 		EXISTS(SELECT 1 FROM groups WHERE owner=users.id) OR EXISTS(SELECT 1 FROM recipients WHERE owner=users.id)
-		FROM users WHERE id=?`, id).Scan(&username, &admin, &ownsData)
+		FROM users WHERE id=?`, id).Scan(&username, &ownsData)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(w, 404, "User not found")
 		return
@@ -50,12 +45,13 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 		problem(w, 409, "The username changed. Refresh the users list before deleting it.")
 		return
 	}
-	if admin || actor.ID == id {
-		problem(w, 403, "The instance administrator cannot be deleted")
+	// Whoever is asking stays an administrator, so the last one can never be deleted.
+	if actor.ID == id {
+		problem(w, 403, "You cannot delete your own account.")
 		return
 	}
 	if ownsData {
-		problem(w, 409, "This account owns gift data. Its lists and recipients must be handled before the account can be deleted.")
+		problem(w, 409, "This person has gift lists, which would be lost. Disable the account instead.")
 		return
 	}
 	if _, err := tx.Exec(`INSERT INTO blocked_oidc_identities(issuer,subject)
@@ -67,6 +63,7 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 		serverError(w, err)
 		return
 	}
+	slog.Info("User deleted", "username", username)
 	_, err = tx.Exec(`DELETE FROM users WHERE id=?`, id)
 	finish(w, tx, err)
 }
@@ -86,7 +83,7 @@ func (a *app) resetUserPassword(w http.ResponseWriter, r *http.Request, actor ac
 		return
 	}
 	if actor.ID == id && actor.HasPassword {
-		problem(w, 403, "Change your own password under Settings > User Details.")
+		problem(w, 403, "Change your own password under Settings > Account.")
 		return
 	}
 	hash, err := passwordHash(input.Password)
@@ -110,11 +107,86 @@ func (a *app) resetUserPassword(w http.ResponseWriter, r *http.Request, actor ac
 		serverError(w, err)
 		return
 	}
-	// Keep the administrator signed in when they add a password to their own account.
-	current := ""
-	if cookie, err := r.Cookie(sessionCookie); err == nil {
-		current = tokenHash(cookie.Value)
+	finish(w, tx, endOtherSessions(tx, r, id))
+}
+
+// updateAdminUser saves everything in the edit user form. A blank password keeps the current one.
+func (a *app) updateAdminUser(w http.ResponseWriter, r *http.Request, actor account) {
+	id, ok := pathID(w, r, "user")
+	if !ok {
+		return
 	}
-	_, err = tx.Exec(`DELETE FROM sessions WHERE user_id=? AND token<>?`, id, current)
-	finish(w, tx, err)
+	var input struct {
+		profileInput
+		Password        string
+		Admin, Disabled bool
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if message := input.check(); message != "" {
+		problem(w, 400, message)
+		return
+	}
+	if actor.ID == id && (input.Disabled || !input.Admin) {
+		problem(w, 403, "You cannot disable your own account or remove your own administrator role.")
+		return
+	}
+	var hash sql.NullString
+	if input.Password != "" {
+		if actor.ID == id && actor.HasPassword {
+			problem(w, 403, "Change your own password under Settings > Account.")
+			return
+		}
+		if !passwordLengthAllowed(input.Password) {
+			problem(w, 400, "Use a password of at least 10 characters and at most 256 bytes.")
+			return
+		}
+		value, err := passwordHash(input.Password)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		hash = sql.NullString{String: value, Valid: true}
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	var before account
+	err = tx.QueryRow(`SELECT `+accountColumns+` FROM users WHERE id=?`, id).Scan(before.fields()...)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "User not found")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	var changed int64
+	err = tx.QueryRow(`UPDATE users SET username=?, display_name=?, email=?, instance_admin=?, disabled=?, password=COALESCE(?,password)
+		WHERE id=? AND NOT EXISTS(SELECT 1 FROM users WHERE username=? AND id<>?) RETURNING id`,
+		input.Username, input.DisplayName, input.Email, input.Admin, input.Disabled, hash, id, input.Username, id).Scan(&changed)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 409, "That username is already in use.")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if hash.Valid || input.Disabled != before.Disabled || input.Admin != before.Admin {
+		if err := endOtherSessions(tx, r, id); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		serverError(w, err)
+		return
+	}
+	slog.Info("User changed", "username", input.Username, "administrator", input.Admin, "disabled", input.Disabled, "new password", hash.Valid)
+	w.WriteHeader(204)
 }
