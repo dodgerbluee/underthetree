@@ -33,7 +33,7 @@ The client secret is encrypted with `secret.key`, a file created beside the data
 
 ## Users and sign-in limits
 
-**Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Making someone an instance admin or setting their password asks for your own password. An admin without one needs another admin, or the reset command under [Run locally](#run-locally), to set it first. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. Someone who owns gift lists can be disabled but not deleted.
+**Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Making someone an instance admin or setting their password asks for your own password. An admin without one needs another admin, or the reset command under [Run locally](#run-locally), to set it first. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. **Admin > Logs** lists sign-ins, changes and refused requests as they happen, without naming gifts. Someone who owns gift lists can be disabled but not deleted.
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
 

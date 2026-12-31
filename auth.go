@@ -194,7 +194,8 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 		return err
 	}
 	var disabled bool
-	if err := tx.QueryRow(`SELECT disabled FROM users WHERE id=?`, id).Scan(&disabled); err != nil {
+	var username string
+	if err := tx.QueryRow(`SELECT disabled,username FROM users WHERE id=?`, id).Scan(&disabled, &username); err != nil {
 		return err
 	}
 	if disabled {
@@ -218,6 +219,7 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	slog.Info("Signed in", "username", username, "address", clientAddress(r))
 	a.cookie(w, sessionCookie, token, int(age.Seconds()))
 	return nil
 }
