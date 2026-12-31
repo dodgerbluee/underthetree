@@ -167,7 +167,7 @@ func TestSignInLimits(t *testing.T) {
 		t.Fatalf("one person's mistakes blocked another: %d", got)
 	}
 	for i := attemptsPerAddress; i < attemptsPerAccount; i++ {
-		a.auth.attempts.allow("account alex", attemptsPerAccount)
+		a.auth.attempts.allow(&a.auth.attempts.accounts, "alex", attemptsPerAccount)
 	}
 	if got := try("198.51.100.3", "ALEX"); got != 429 {
 		t.Fatalf("one account was not limited across addresses: %d", got)
