@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS frontend
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS frontend
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
@@ -6,7 +6,7 @@ COPY web/angular.json web/tsconfig.json ./
 COPY web/src ./src
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS backend
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -18,7 +18,7 @@ ARG TARGETOS TARGETARCH VERSION=dev SOURCE_URL=https://github.com/dodgerbluee/un
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w -X main.version=$VERSION -X main.sourceURL=$SOURCE_URL" -o /out/christmas .
 
-FROM alpine:3.22
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata su-exec && adduser -D -H -u 10001 app && mkdir /data && chown app:app /data
 WORKDIR /app
 COPY --from=backend /out/christmas /usr/local/bin/christmas
