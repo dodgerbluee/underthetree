@@ -182,8 +182,10 @@ func (a *app) registerAdmin(mux *http.ServeMux) {
 		if !decode(w, r, &input) {
 			return
 		}
-		if input.Admin && !a.confirmAdmin(w, r, actor, input.Current) {
-			return
+		if input.Admin {
+			if _, ok := a.confirmAccountPassword(w, r, actor, input.Current); !ok {
+				return
+			}
 		}
 		if _, ok := a.createLocalUser(w, r, input.profileInput, input.Password, input.Admin, false); ok {
 			slog.Info("User added", "username", input.Username)
