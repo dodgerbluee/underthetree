@@ -28,6 +28,26 @@ export class App extends Page implements OnInit {
     });
   }
 
+  connect(password: string) {
+    return this.act(async () => {
+      try {
+        await api('/auth/oidc/connect', 'POST', { password });
+      } catch (error) {
+        // Anything else than a mistake in the password may have changed what is waiting.
+        if (error instanceof RequestError && [403, 409, 410].includes(error.status)) await this.store.load();
+        throw error;
+      }
+      await this.store.load();
+    });
+  }
+
+  cancelConnect() {
+    return this.act(async () => {
+      await api('/auth/oidc/connect', 'DELETE');
+      await this.store.load();
+    });
+  }
+
   setup(username: string, password: string) {
     return this.act(async () => {
       try {
