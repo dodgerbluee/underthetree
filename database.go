@@ -1,14 +1,27 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"embed"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 
+	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 )
+
+// Add a new numbered file for each change. Released files are never edited.
+//
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+//go:embed migrations/00001_baseline.sql
+var schema string
 
 func databasePath() string {
 	if path := os.Getenv("DATABASE_PATH"); path != "" {
@@ -45,15 +58,71 @@ func openDatabase(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("open SQLite at %q (uid %d gid %d): %w", absolute, os.Geteuid(), os.Getegid(), err)
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(context.Background(), db, absolute); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("initialize SQLite schema at %q: %w", absolute, err)
-	}
-	if err := migrateReceivedStatus(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("upgrade gift statuses: %w", err)
+		return nil, fmt.Errorf("upgrade SQLite database at %q: %w", absolute, err)
 	}
 	return db, nil
+}
+
+func migrate(ctx context.Context, db *sql.DB, path string) error {
+	files, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		return err
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, files)
+	if err != nil {
+		return err
+	}
+	var existing, versioned bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='users'),
+		EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='goose_db_version')`).Scan(&existing, &versioned); err != nil {
+		return err
+	}
+	pending := true
+	if versioned {
+		if pending, err = provider.HasPending(ctx); err != nil {
+			return err
+		}
+	}
+	if !pending {
+		return nil
+	}
+	if existing {
+		sources := provider.ListSources()
+		if err := backup(ctx, db, fmt.Sprintf("%s.before-v%d", path, sources[len(sources)-1].Version)); err != nil {
+			return fmt.Errorf("back up before upgrading: %w", err)
+		}
+		if err := migrateReceivedStatus(db); err != nil {
+			return fmt.Errorf("upgrade gift statuses: %w", err)
+		}
+	}
+	_, err = provider.Up(ctx)
+	return err
+}
+
+// backup writes a complete copy, including changes still in the write-ahead log.
+// A copy left by an earlier attempt is the older state, so it is kept.
+func backup(ctx context.Context, db *sql.DB, target string) error {
+	if _, err := os.Stat(target); err == nil {
+		return nil
+	}
+	partial := target + ".partial"
+	if err := os.RemoveAll(partial); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, partial); err != nil {
+		return err
+	}
+	// It holds password hashes and settings.
+	if err := os.Chmod(partial, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(partial, target); err != nil {
+		return err
+	}
+	slog.Info("Backed up the database before upgrading it", "file", target)
+	return nil
 }
 
 // SQLite requires rebuilding the table to expand the status CHECK constraint.

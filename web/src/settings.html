@@ -1,0 +1,133 @@
+<div class="settings-heading"><h1>Settings</h1></div>
+<nav class="navigation-tabs settings-tabs" aria-label="Settings sections">
+  @for (item of tabs; track item.id) {
+    <a [routerLink]="['/settings', item.id]" routerLinkActive ariaCurrentWhenActive="page">{{ item.label }}</a>
+  }
+</nav>
+@if (error && !modal) { <p class="message error" role="alert">{{ error }}</p> }
+@if (user; as user) {
+  @switch (tab) {
+    @case ('gifts') {
+      <section class="panel form-panel settings-panel">
+        <h2>Prices</h2>
+        <div class="settings-row">
+          <div><strong>Sales tax</strong>
+            <p class="muted settings-help">{{ store.taxRatePpm === null ? 'Set your rate to use Add tax when entering a price.' : (store.taxRatePpm / 10000 | number:'1.0-4') + '% is added when you choose Add tax.' }}</p>
+          </div>
+          <button class="secondary" [disabled]="busy" (click)="open('tax')">{{ store.taxRatePpm === null ? 'Set rate' : 'Change rate' }}</button>
+        </div>
+      </section>
+    }
+    @case ('appearance') {
+      <section class="panel form-panel settings-panel">
+        <h2>Theme</h2>
+        <div class="settings-row">
+          <div><strong id="theme-label">Color theme</strong><p class="muted settings-help">Kept on this device. System follows its setting.</p></div>
+          <div class="segmented-control" role="group" aria-labelledby="theme-label">
+            @for (option of themes; track option) {
+              <button type="button" [attr.aria-pressed]="store.theme === option" (click)="store.setTheme(option)">{{ option | titlecase }}</button>
+            }
+          </div>
+        </div>
+      </section>
+    }
+    @case ('account') {
+      <section class="panel form-panel settings-panel">
+        <h2>Account</h2>
+        <div class="settings-row">
+          <div class="settings-profile">
+            <span class="avatar-button settings-avatar" aria-hidden="true">
+              @if (store.avatarUrl) { <img [src]="store.avatarUrl" alt=""> } @else { <span>{{ name(user).charAt(0).toUpperCase() }}</span> }
+            </span>
+            <div><strong>{{ name(user) }}</strong><p class="muted settings-help">{{ user.username }}{{ user.email ? ' · ' + user.email : '' }}</p></div>
+          </div>
+          <div class="actions">
+            <button class="secondary" [disabled]="busy" (click)="open('avatar')">Change picture</button>
+            <button class="secondary" [disabled]="busy" (click)="open('profile')">Edit profile</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div><strong>Password</strong>
+            <p class="muted settings-help">{{ user.hasPassword ? 'Changing it signs out your other devices.' : 'You sign in with ' + (store.session?.providerName || 'single sign-on') + '. An administrator can set a password for you.' }}</p>
+          </div>
+          @if (user.hasPassword) { <button class="secondary" [disabled]="busy" (click)="open('password')">Change password</button> }
+        </div>
+        @if (user.hasOidc || store.session?.oidc) {
+          <div class="settings-row">
+            <div><strong>{{ store.session?.providerName || 'Single sign-on' }}</strong>
+              <span class="badge" [class.good]="user.hasOidc">{{ user.hasOidc ? 'Connected' : 'Not connected' }}</span>
+              <p class="muted settings-help">{{ user.hasOidc && !user.hasPassword ? 'This is your only way to sign in, so it cannot be disconnected.' : 'Sign in without typing your password.' }}</p>
+            </div>
+            @if (user.hasOidc) { <button class="secondary" [disabled]="busy || !user.hasPassword" (click)="open('disconnect')">Disconnect</button> }
+            @else { <button class="secondary" [disabled]="busy" (click)="open('connect')">Connect</button> }
+          </div>
+        }
+        <div class="settings-row">
+          <div><strong>This device</strong><p class="muted settings-help">Signed in until {{ (store.session?.expiresAt ?? 0) * 1000 | date:'EEEE, MMMM d, h:mm a' }}.</p></div>
+          <button class="secondary" [disabled]="busy" (click)="signOut()">Sign out</button>
+        </div>
+      </section>
+    }
+  }
+  @switch (modal) {
+    @case ('tax') {
+      <tracker-modal title="Sales tax" size="compact" [busy]="busy" [error]="error" [watch]="tax" (dismiss)="close()">
+        <form (ngSubmit)="saveTax()">
+          <label>Rate (%) <input name="taxRate" type="number" inputmode="decimal" min="0" max="100" step="0.0001" [(ngModel)]="tax.rate"></label>
+          <modal-actions><button class="primary">{{ busy ? 'Saving…' : 'Save rate' }}</button></modal-actions>
+        </form>
+      </tracker-modal>
+    }
+    @case ('profile') {
+      <tracker-modal title="Edit profile" [busy]="busy" [error]="error" [watch]="profile" (dismiss)="close()">
+        <form (ngSubmit)="saveProfile()">
+          <label>Name <input name="displayName" autocomplete="name" [(ngModel)]="profile.displayName" maxlength="80"></label>
+          <label>Username <input name="username" autocomplete="username" autocapitalize="none" [(ngModel)]="profile.username" required maxlength="40"></label>
+          <label>Email (optional) <input name="email" type="email" autocomplete="email" [(ngModel)]="profile.email" maxlength="254"></label>
+          @if (profileNeedsPassword) {
+            <label>Current password <input name="profilePassword" type="password" autocomplete="current-password" [(ngModel)]="profile.password" required></label>
+          }
+          <modal-actions><button class="primary">{{ busy ? 'Saving…' : 'Save profile' }}</button></modal-actions>
+        </form>
+      </tracker-modal>
+    }
+    @case ('avatar') {
+      <tracker-modal title="Change picture" size="compact" description="The middle of the image is used." [busy]="busy" [error]="error" [watch]="avatar.name" (dismiss)="close()">
+        <form (ngSubmit)="saveAvatar()">
+          <label>Image <input type="file" accept="image/*" (change)="chooseAvatar($event)"></label>
+          <modal-actions>
+            @if (user.hasAvatar) { <button class="ghost extra" type="button" (click)="removeAvatar()">Remove picture</button> }
+            <button class="primary" [disabled]="!avatar.file">{{ busy ? 'Saving…' : 'Save picture' }}</button>
+          </modal-actions>
+        </form>
+      </tracker-modal>
+    }
+    @case ('password') {
+      <tracker-modal title="Change password" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
+        <form (ngSubmit)="savePassword()">
+          <label>Current password <input name="currentPassword" type="password" autocomplete="current-password" [(ngModel)]="password.current" required></label>
+          <label>New password <input name="newPassword" type="password" autocomplete="new-password" [(ngModel)]="password.next" minlength="10" maxlength="256" required></label>
+          <label>Confirm new password <input name="confirmPassword" type="password" autocomplete="new-password" [(ngModel)]="password.confirm" minlength="10" maxlength="256" required></label>
+          <modal-actions><button class="primary">{{ busy ? 'Saving…' : 'Change password' }}</button></modal-actions>
+        </form>
+      </tracker-modal>
+    }
+    @case ('connect') {
+      <tracker-modal [title]="'Connect ' + (store.session?.providerName ?? '')" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
+        <form (ngSubmit)="connect()">
+          <label>Your password for this app <input name="linkPassword" type="password" [(ngModel)]="password.current" autocomplete="current-password" required></label>
+          <modal-actions><button class="primary" [disabled]="!password.current">{{ busy ? 'Connecting…' : 'Continue' }}</button></modal-actions>
+        </form>
+      </tracker-modal>
+    }
+    @case ('disconnect') {
+      <tracker-modal [title]="'Disconnect ' + (store.session?.providerName || 'single sign-on') + '?'" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
+        <form (ngSubmit)="disconnect()">
+          <p>You will sign in with your password. Connect again here before using single sign-on, or it may create a second account.</p>
+          <label>Current password <input name="unlinkPassword" type="password" autocomplete="current-password" [(ngModel)]="password.current" required></label>
+          <modal-actions><button class="danger" [disabled]="!password.current">{{ busy ? 'Working…' : 'Disconnect' }}</button></modal-actions>
+        </form>
+      </tracker-modal>
+    }
+  }
+}
