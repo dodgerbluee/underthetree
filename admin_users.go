@@ -68,13 +68,13 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 	finish(w, tx, err)
 }
 
-// resetUserPassword sets a user's password and signs them out everywhere. It also gives SSO-only accounts a password.
+// resetUserPassword sets a user's password and signs them out everywhere. It also gives other SSO-only accounts a password.
 func (a *app) resetUserPassword(w http.ResponseWriter, r *http.Request, actor account) {
 	id, ok := pathID(w, r, "user")
 	if !ok {
 		return
 	}
-	var input struct{ Password string }
+	var input struct{ Password, Current string }
 	if !decode(w, r, &input) {
 		return
 	}
@@ -84,6 +84,9 @@ func (a *app) resetUserPassword(w http.ResponseWriter, r *http.Request, actor ac
 	}
 	if actor.ID == id && actor.HasPassword {
 		problem(w, 403, "Change your own password under Settings > Account.")
+		return
+	}
+	if _, ok := a.confirmAccountPassword(w, r, actor, input.Current); !ok {
 		return
 	}
 	hash, err := passwordHash(input.Password)
@@ -118,8 +121,8 @@ func (a *app) updateAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 	}
 	var input struct {
 		profileInput
-		Password        string
-		Admin, Disabled bool
+		Password, Current string
+		Admin, Disabled   bool
 	}
 	if !decode(w, r, &input) {
 		return
@@ -132,7 +135,6 @@ func (a *app) updateAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 		problem(w, 403, "You cannot disable your own account or remove your own administrator role.")
 		return
 	}
-	var hash sql.NullString
 	if input.Password != "" {
 		if actor.ID == id && actor.HasPassword {
 			problem(w, 403, "Change your own password under Settings > Account.")
@@ -142,6 +144,25 @@ func (a *app) updateAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 			problem(w, 400, "Use a password of at least 10 characters and at most 256 bytes.")
 			return
 		}
+	}
+	var admin bool
+	err := a.db.QueryRowContext(r.Context(), `SELECT instance_admin FROM users WHERE id=?`, id).Scan(&admin)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "User not found")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	confirm := input.Password != "" || input.Admin && !admin
+	if confirm {
+		if _, ok := a.confirmAccountPassword(w, r, actor, input.Current); !ok {
+			return
+		}
+	}
+	var hash sql.NullString
+	if input.Password != "" {
 		value, err := passwordHash(input.Password)
 		if err != nil {
 			serverError(w, err)
@@ -163,6 +184,11 @@ func (a *app) updateAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 	}
 	if err != nil {
 		serverError(w, err)
+		return
+	}
+	// Someone else may have removed the role since it was read above.
+	if input.Admin && !before.Admin && !confirm {
+		problem(w, 409, "This person changed. Reload the page and try again.")
 		return
 	}
 	var changed int64

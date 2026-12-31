@@ -115,7 +115,7 @@ func readWorkbook(path, sheetFilter string) ([]importedGift, error) {
 			layout = "2024"
 		}
 		switch layout {
-		case "2024", "Kids", "Sanders":
+		case "2024", "Kids", "Family":
 		default:
 			return nil, fmt.Errorf("unsupported sheet layout: %s", sheet)
 		}
@@ -212,7 +212,7 @@ func readWorkbook(path, sheetFilter string) ([]importedGift, error) {
 						warn("F"+n, "side note or loose idea omitted")
 					}
 				}
-			case "Sanders":
+			case "Family":
 				if strings.HasPrefix(strings.ToUpper(col(1)), "TOTAL") {
 					continue
 				}
@@ -258,10 +258,6 @@ func normalizeNumber(value string) string { return strings.TrimSuffix(value, ".0
 
 func recipientAlias(value string) string {
 	switch value {
-	case "G":
-		return "Gregory"
-	case "N":
-		return "Noah"
 	case "boys":
 		return "Boys"
 	default:

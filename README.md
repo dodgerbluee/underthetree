@@ -25,7 +25,7 @@ Works with Authentik and other OpenID Connect providers. Usernames and passwords
 
 1. Set `PUBLIC_ORIGIN` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
 2. Open **Admin > Sign-in** and copy the callback address into a confidential OAuth2/OpenID provider. Enable the authorization code flow and the `openid` and `profile` scopes.
-3. Choose **Add provider** and enter its issuer address, client ID and client secret. **Test connection** checks the address before you save.
+3. Choose **Add provider** and enter its issuer address, client ID and client secret. **Test connection** checks the address before you save. Adding a provider, changing its address, client ID or secret, or turning it on asks for your own password.
 
 New people get an account the first time they sign in this way, unless you turn that off in the provider settings. Someone who already has an account connects it under **Settings > Account**. A matching username never connects accounts by itself.
 
@@ -33,9 +33,11 @@ The client secret is encrypted with `secret.key`, a file created beside the data
 
 ## Users and sign-in limits
 
-**Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. Someone who owns gift lists can be disabled but not deleted.
+**Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Making someone an instance admin or setting their password asks for your own password. An admin without one needs another admin, or the reset command under [Run locally](#run-locally), to set it first. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. Someone who owns gift lists can be disabled but not deleted.
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
+
+Confirming your current password while signed in allows 10 attempts a minute on each device, counted separately from sign-ins. An account without a password cannot change its username or email until an administrator sets one.
 
 ## Import the spreadsheets
 
@@ -49,7 +51,7 @@ Run a dry run first. It reports source cells whose prices or assignments need re
 
 After reviewing the report, repeat each desired command with `-owner alice -commit` before the workbook path. Use the actual app username for the owner. Import inserts gifts into **Kids** and **Extended Family** as applicable. New lists start private. Rerunning the same import leaves existing source rows untouched. The importer preserves gift numbers and leaves ambiguous prices and purchase status unspecified. It reports subtotal, placeholder, and supplemental note cells that need manual review.
 
-The 2026 workbook’s Sanders tab repeats the 2025 gift entries. If that tab is a carryover, use `-sheet Kids` for the 2026 import.
+The 2026 workbook’s Family tab repeats the 2025 gift entries. If that tab is a carryover, use `-sheet Kids` for the 2026 import.
 
 ## Deploy with Portainer
 

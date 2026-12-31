@@ -173,14 +173,19 @@ func (a *app) registerAdmin(mux *http.ServeMux) {
 			a.unlinkSSO(w, r, id)
 		}
 	}))
-	mux.HandleFunc("POST /api/admin/users", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, _ account) {
+	mux.HandleFunc("POST /api/admin/users", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, actor account) {
 		var input struct {
 			profileInput
-			Password string
-			Admin    bool
+			Password, Current string
+			Admin             bool
 		}
 		if !decode(w, r, &input) {
 			return
+		}
+		if input.Admin {
+			if _, ok := a.confirmAccountPassword(w, r, actor, input.Current); !ok {
+				return
+			}
 		}
 		if _, ok := a.createLocalUser(w, r, input.profileInput, input.Password, input.Admin, false); ok {
 			slog.Info("User added", "username", input.Username)
@@ -222,6 +227,7 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 		Revision                             int64
 		Enabled, AutoRegister                bool
 		Name, Issuer, ClientID, ClientSecret string
+		Current                              string
 	}
 	if !decode(w, r, &s) {
 		return
@@ -248,6 +254,14 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 			s.ClientSecret = previous.Secret
 		}
 	}
+	// Whoever controls the provider decides who signs in. Renaming, turning off and removing it do not ask.
+	removing := s.Issuer == "" && s.ClientID == "" && s.ClientSecret == ""
+	moved := s.Issuer != previous.Issuer || s.ClientID != previous.ClientID || s.ClientSecret != previous.Secret
+	if s.Enabled && !previous.Enabled || moved && !removing {
+		if _, ok := a.confirmAccountPassword(w, r, user, s.Current); !ok {
+			return
+		}
+	}
 	if s.Enabled {
 		if s.ClientID == "" || s.ClientSecret == "" {
 			problem(w, 400, "Enter the client ID and client secret.")
@@ -266,7 +280,7 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 			return
 		}
 		if !hasPassword {
-			problem(w, 400, "Give your own account a password in Users before turning off single sign-on.")
+			problem(w, 400, "You have no password to sign in with. Ask another administrator to set one before turning off single sign-on.")
 			return
 		}
 	}

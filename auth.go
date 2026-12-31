@@ -351,21 +351,7 @@ func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
-	if len(input.Password) > 256 {
-		problem(w, 400, "Incorrect app password")
-		return
-	}
-	if !a.allowPasswordAttempt(r, user.Username) {
-		problem(w, 429, "Too many attempts. Try again in a minute.")
-		return
-	}
-	var hash sql.NullString
-	if err := a.db.QueryRowContext(r.Context(), `SELECT password FROM users WHERE id=?`, user.ID).Scan(&hash); err != nil {
-		serverError(w, err)
-		return
-	}
-	if !validPassword(input.Password, hash.String) {
-		problem(w, 400, "Incorrect app password")
+	if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
 		return
 	}
 	cookie, _ := r.Cookie(sessionCookie)
@@ -383,10 +369,8 @@ func (a *app) unlinkOwnSSO(w http.ResponseWriter, r *http.Request, user account)
 	if !decode(w, r, &input) {
 		return
 	}
-	if user.HasPassword {
-		if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
-			return
-		}
+	if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
+		return
 	}
 	a.unlinkSSO(w, r, user.ID)
 }

@@ -184,7 +184,7 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	request(t, h, "GET", "/api/admin/login", "", bob, 403)
 	request(t, h, "PUT", "/api/admin/login", "{}", bob, 403)
 	request(t, h, "POST", "/api/admin/login/test", `{"issuer":"`+issuer+`"}`, local, 204)
-	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"enabled":true,"autoRegister":true,"name":"Family SSO",
+	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"enabled":true,"autoRegister":true,"name":"Family SSO","current":"1234567890",
   "issuer":"`+issuer+`","clientId":"test-client","clientSecret":"test-secret"}`, local, 204)
 	configured := request(t, h, "GET", "/api/admin/login", "", local, 200)
 	if strings.Contains(configured.Body.String(), "test-secret") || !strings.Contains(configured.Body.String(), `"hasSecret":true`) {
@@ -271,6 +271,11 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	}
 	request(t, h, "PUT", "/api/admin/login", `{"revision":1,"enabled":true,"autoRegister":false,"name":"Family SSO",
   "issuer":"`+issuer+`","clientId":"test-client"}`, local, 204)
+	// Turning it off does not ask for a password. Turning it on does.
+	same := `,"name":"Family SSO","issuer":"` + issuer + `","clientId":"test-client"`
+	request(t, h, "PUT", "/api/admin/login", `{"revision":2,"enabled":false`+same+`}`, local, 204)
+	request(t, h, "PUT", "/api/admin/login", `{"revision":3,"enabled":true`+same+`}`, local, 400)
+	request(t, h, "PUT", "/api/admin/login", `{"revision":3,"enabled":true`+same+`,"current":"1234567890"}`, local, 204)
 	// Passwords keep working whatever happens to single sign-on.
 	request(t, h, "POST", "/api/auth/login", `{"username":"alice","password":"1234567890"}`, nil, 204)
 	var stored string
@@ -541,7 +546,7 @@ func TestAdminResetsPasswords(t *testing.T) {
 	}
 	owner := sessionFrom(t, login("owner", "original-password", 204))
 	member := sessionFrom(t, login("member", "original-password", 204))
-	const replacement = `{"password":"replacement-password"}`
+	const replacement = `{"password":"replacement-password","current":"original-password"}`
 	request(t, h, "PUT", "/api/admin/users/2/password", replacement, nil, 401)
 	request(t, h, "PUT", "/api/admin/users/3/password", replacement, member, 403)
 	request(t, h, "PUT", "/api/admin/users/2/password", `{"password":"short"}`, owner, 400)
@@ -559,13 +564,13 @@ func TestAdminResetsPasswords(t *testing.T) {
 	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 204)
 	login("sso-only", "replacement-password", 204)
 
-	// An SSO-only administrator can add a password without being signed out.
+	// An SSO-only administrator has nothing to confirm with, so cannot give themselves a password.
 	if _, err := a.db.Exec(`UPDATE users SET password=NULL WHERE id=1`); err != nil {
 		t.Fatal(err)
 	}
-	request(t, h, "PUT", "/api/admin/users/1/password", replacement, owner, 204)
-	request(t, h, "GET", "/api/lists", "", owner, 200)
-	login("owner", "replacement-password", 204)
+	request(t, h, "PUT", "/api/admin/users/1/password", replacement, owner, 403)
+	request(t, h, "PUT", "/api/admin/users/1", `{"username":"owner","admin":true,"password":"replacement-password","current":"original-password"}`, owner, 403)
+	login("owner", "replacement-password", 401)
 }
 
 func TestDeletingAdminUserEndsAccessAndBlocksSSORegistration(t *testing.T) {

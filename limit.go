@@ -16,6 +16,7 @@ import (
 const (
 	attemptsPerAddress = 12
 	attemptsPerAccount = 30
+	attemptsPerSession = 10
 )
 
 // loginLimiter counts recent attempts in a fixed number of slots chosen by a secret
@@ -26,6 +27,7 @@ type loginLimiter struct {
 	seed      maphash.Seed
 	addresses [16384]attempts
 	accounts  [16384]attempts
+	sessions  [16384]attempts
 	known     [4096]uint64
 }
 type attempts struct {
@@ -83,6 +85,14 @@ func (a *app) allowPasswordAttempt(r *http.Request, username string) bool {
 		return false
 	}
 	return username == "" || limiter.remembers(username, clientAddress(r)) || limiter.allow(&limiter.accounts, strings.ToLower(username), attemptsPerAccount)
+}
+
+// allowConfirmation limits guesses at the current password from one open session. It is
+// counted apart from sign-ins, so nobody else's guesses can stop the owner confirming.
+func (a *app) allowConfirmation(r *http.Request) bool {
+	cookie, err := r.Cookie(sessionCookie)
+	limiter := &a.auth.attempts
+	return err == nil && passwordsWaiting.Load() < maxPasswordsWaiting && limiter.allow(&limiter.sessions, tokenHash(cookie.Value), attemptsPerSession)
 }
 
 // Each password takes 64 MB to hash, so a burst of sign-ins could use up the server's
