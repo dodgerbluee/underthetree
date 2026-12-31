@@ -7,10 +7,6 @@ on:
         description: Type "promote" to confirm promotion to latest
         required: true
         type: string
-      version:
-        description: Release version, for example 0.2.3
-        required: true
-        type: string
       digest:
         description: Optional sha256 digest to require for the current dev image
         required: false
@@ -30,11 +26,9 @@ jobs:
       - name: Validate promotion
         env:
           CONFIRM: ${{ inputs.confirm }}
-          VERSION: ${{ inputs.version }}
           EXPECTED_DIGEST: ${{ inputs.digest }}
         run: |
           test "$CONFIRM" = promote
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           if [[ -n "$EXPECTED_DIGEST" ]]; then
             [[ "$EXPECTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           fi
@@ -52,7 +46,6 @@ jobs:
       - name: Resolve and validate the candidate
         id: candidate
         env:
-          VERSION: ${{ inputs.version }}
           EXPECTED_DIGEST: ${{ inputs.digest }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -62,6 +55,12 @@ jobs:
             echo "::error::dev changed after testing. Review the current image before promoting it."
             exit 1
           fi
+          docker pull --platform linux/amd64 "$image@$digest"
+          revision=$(docker image inspect "$image@$digest" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          # The version is built into the image, so the app always shows the number it is released as.
+          VERSION=$(docker image inspect "$image@$digest" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           if existing=$(docker buildx imagetools inspect "$image:$VERSION" 2>&1); then
             existing_digest=$(awk '$1 == "Digest:" && !found++ { print $2 }' <<< "$existing")
             if [[ "$existing_digest" != "$digest" ]]; then
@@ -72,19 +71,17 @@ jobs:
             echo "$existing" >&2
             exit 1
           fi
-          docker pull --platform linux/amd64 "$image@$digest"
-          revision=$(docker image inspect "$image@$digest" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           {
             echo "image=$image"
             echo "digest=$digest"
+            echo "version=$VERSION"
             echo "revision=$revision"
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish the production image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.candidate.outputs.version }}
           IMAGE: ${{ steps.candidate.outputs.image }}
           DIGEST: ${{ steps.candidate.outputs.digest }}
           REVISION: ${{ steps.candidate.outputs.revision }}
