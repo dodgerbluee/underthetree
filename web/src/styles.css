@@ -8,6 +8,7 @@
   --surface-shadow: 0 3px 10px light-dark(#182c2009, #0003);
   --panel-radius: .875rem;
   --danger-hover: light-dark(#76252d, #a93c46);
+  --page-width: 1480px;
   --masthead-control-border: #83a092;
   --ink: light-dark(#1b302c, #eff2ef);
   --muted: light-dark(#53625e, #b4beb6);
@@ -33,7 +34,8 @@ h1, .brand { font-weight: 700; letter-spacing: -.035em; }
 h1 { font-size: clamp(1.8rem, 4vw, 2.7rem); line-height: 1.12; }
 h2 { font-size: 1.12rem; }
 h3 { font-size: 1rem; }
-.shell { width: min(1480px, 93%); margin: auto; }
+/* The header and every page share this box, so their edges line up. */
+.shell { width: min(var(--page-width), 93%); margin: auto; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 main { padding-bottom: 3rem; }
 main:focus { outline: none; }
@@ -140,7 +142,7 @@ body:has(.tracker-dialog[open]) { overflow: hidden; }
 .avatar-menu-divider { height: 1px; background: var(--border); margin: 4px 0; }
 .settings-heading h1 { font: 600 1.8rem/1.2 system-ui, sans-serif; }
 .settings-tabs { margin: .8rem 0 1.25rem; width: fit-content; max-width: 100%; }
-.settings-panel { max-width: 800px; padding: 1.4rem; overflow-x: auto; }
+.settings-panel { padding: 1.4rem; overflow-x: auto; }
 .settings-panel h2 { margin-bottom: 1rem; }
 .settings-card-heading, .settings-row, .settings-profile { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
 .settings-card-heading, .settings-row { justify-content: space-between; }
@@ -209,7 +211,7 @@ body:has(.tracker-dialog[open]) { overflow: hidden; }
 .workspace-nav a[aria-current]::after { content: ""; position: absolute; bottom: -1px; inset-inline: 0; height: 3px; background: var(--primary-fill); border-radius: 3px; }
 account-menu, .masthead .quiet { margin-left: auto; }
 .avatar-trigger .avatar-button { border: 0; width: 3.22rem; height: 3.22rem; border-radius: 50%; font-size: 1.4rem; }
-.avatar-trigger::after { content: ""; width: 6px; height: 6px; border: solid var(--muted); border-width: 0 1.6px 1.6px 0; transform: translateY(-2px) rotate(45deg); }
+.avatar-trigger::after { content: ""; width: 6px; height: 6px; border: solid var(--muted); border-width: 0 1.6px 1.6px 0; margin-right: 3px; transform: translateY(-2px) rotate(45deg); }
 .username-role { padding: 0; font-size: .88rem; font-weight: 600; max-width: 12vw; overflow-wrap: anywhere; }
 
 /* List controls and totals */
@@ -544,7 +546,6 @@ gift-ornament { display: flex; }
 }
 
 /* Christmas checklist */
-.checklist { max-width: 48rem; margin-inline: auto; }
 .checklist-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
 .checklist-panel { overflow: hidden; }
 .task-summary {
