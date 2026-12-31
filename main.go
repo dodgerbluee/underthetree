@@ -92,13 +92,16 @@ func run() error {
 			return errors.New("unknown command")
 		}
 	}
-	if a.key, err = loadKey(filepath.Join(filepath.Dir(databasePath()), "secret.key")); err != nil {
+	if a.key, err = loadKey(filepath.Join(filepath.Dir(databasePath()), "secret.key"), a.secretsSealed); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := a.configureAuth(ctx); err != nil {
 		return err
+	}
+	if err := a.scrub(context.Background()); err != nil {
+		slog.Warn("Old secrets may still be readable in the database file", "error", err)
 	}
 	root := env("WEB_DIR", "web/dist/gift-tracker/browser")
 	if _, err := os.Stat(filepath.Join(root, "index.html")); err != nil {

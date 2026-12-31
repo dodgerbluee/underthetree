@@ -26,6 +26,7 @@ type loginLimiter struct {
 	seed      maphash.Seed
 	addresses [16384]attempts
 	accounts  [16384]attempts
+	known     [4096]uint64
 }
 type attempts struct {
 	count   int
@@ -49,14 +50,39 @@ func (l *loginLimiter) allow(slots *[16384]attempts, key string, limit int) bool
 	return true
 }
 
+// knownSlot finds where a sign-in to this account from this address is remembered.
+func (l *loginLimiter) knownSlot(username, address string) (*uint64, uint64) {
+	if l.seed == (maphash.Seed{}) {
+		l.seed = maphash.MakeSeed()
+	}
+	hash := maphash.String(l.seed, strings.ToLower(username)+" "+address) | 1
+	return &l.known[hash>>1%uint64(len(l.known))], hash
+}
+
+// remember lets this address keep signing in while others guess at the account.
+func (l *loginLimiter) remember(username, address string) {
+	l.Lock()
+	defer l.Unlock()
+	slot, hash := l.knownSlot(username, address)
+	*slot = hash
+}
+
+func (l *loginLimiter) remembers(username, address string) bool {
+	l.Lock()
+	defer l.Unlock()
+	slot, hash := l.knownSlot(username, address)
+	return *slot == hash
+}
+
 // allowPasswordAttempt limits guesses from one address and, so that changing address
-// does not help, guesses at one account.
+// does not help, guesses at one account. An address that has signed in to the account
+// skips the second limit, so strangers cannot keep its owner out.
 func (a *app) allowPasswordAttempt(r *http.Request, username string) bool {
 	limiter := &a.auth.attempts
 	if passwordsWaiting.Load() >= maxPasswordsWaiting || !limiter.allow(&limiter.addresses, clientAddress(r), attemptsPerAddress) {
 		return false
 	}
-	return username == "" || limiter.allow(&limiter.accounts, strings.ToLower(username), attemptsPerAccount)
+	return username == "" || limiter.remembers(username, clientAddress(r)) || limiter.allow(&limiter.accounts, strings.ToLower(username), attemptsPerAccount)
 }
 
 // Each password takes 64 MB to hash, so a burst of sign-ins could use up the server's

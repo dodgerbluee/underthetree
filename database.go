@@ -47,6 +47,7 @@ func openDatabase(path string) (*sql.DB, error) {
 			"busy_timeout(5000)",
 			"journal_mode(WAL)",
 			"foreign_keys(ON)",
+			"secure_delete(ON)",
 		}}.Encode(),
 	}
 	db, err := sql.Open("sqlite", source.String())
