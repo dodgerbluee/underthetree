@@ -1,4 +1,4 @@
-# Christmas Gift List
+# Under the Tree
 
 Angular and Go gift tracker with private lists, optional prices, recipient history, and sharing. A list belongs to one group and year. An owner can grant a user **Viewer** or **Editor** access by entering their app username. Comparisons include gifts from lists the signed-in user can open.
 
@@ -44,14 +44,14 @@ The 2026 workbook’s Family tab repeats the 2025 gift entries. If that tab is a
 
 ## Deploy with Portainer
 
-GitHub Actions publishes `linux/amd64` images to `ghcr.io/dodgerbluee/christmas-tracker`. Pushes to `main` or `master` publish `dev` and `sha-<commit>` tags. Run **Promote Dev to Production** in GitHub Actions with a version and the confirmation `promote` to publish the tested `dev` digest as the version, `prod`, and `latest`, and create a GitHub release. Optionally supply the tested digest to prevent promoting a newer build.
+GitHub Actions publishes `linux/amd64` images to `ghcr.io/dodgerbluee/underthetree`. Pushes to `main` or `master` publish `dev` and `sha-<commit>` tags. Run **Promote Dev to Production** in GitHub Actions with a version and the confirmation `promote` to publish the tested `dev` digest as the version, `prod`, and `latest`, and create a GitHub release. Optionally supply the tested digest to prevent promoting a newer build.
 
 Set the stack's `PUBLIC_ORIGIN` to your HTTPS app URL and point your reverse proxy at the Docker host on port 8080.
 
 ```yaml
 services:
-  christmas-tracker:
-    image: ghcr.io/dodgerbluee/christmas-tracker:latest
+  underthetree:
+    image: ghcr.io/dodgerbluee/underthetree:latest
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -64,7 +64,7 @@ volumes:
   christmas-data:
 ```
 
-Both named volumes and local Docker host bind mounts are supported at `/data`. The container uses `/data/christmas.db` by default and creates the database directory as needed. Like Docked, it uses the default container user and leaves mount ownership alone. For a bind mount, replace `christmas-data:/data` with `/docker/christmas-tracker:/data` and remove the top-level named volume declaration.
+Both named volumes and local Docker host bind mounts are supported at `/data`. The container uses `/data/christmas.db` by default and creates the database directory as needed. Like Docked, it uses the default container user and leaves mount ownership alone. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level named volume declaration.
 
 Keep the same volume when upgrading to retain users, gift lists, and sign-in settings. To import Excel, mount the file read-only into a one-off container alongside the same data volume and pass the container path to the `import` command.
 
