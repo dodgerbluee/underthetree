@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -11,7 +12,6 @@ import (
 
 type loginSettings struct {
 	Revision     int64  `json:"revision"`
-	Password     bool   `json:"password"`
 	Enabled      bool   `json:"enabled"`
 	AutoRegister bool   `json:"autoRegister"`
 	Name         string `json:"name"`
@@ -21,13 +21,39 @@ type loginSettings struct {
 }
 
 func (a *app) settings(ctx context.Context) (loginSettings, error) {
-	s := loginSettings{Password: true, AutoRegister: true, Name: "authentik"}
-	err := a.db.QueryRowContext(ctx, `SELECT revision,password_enabled,oidc_enabled,auto_register,provider_name,issuer,client_id,client_secret
-  FROM login_settings WHERE id=1`).Scan(&s.Revision, &s.Password, &s.Enabled, &s.AutoRegister, &s.Name, &s.Issuer, &s.ClientID, &s.Secret)
+	s := loginSettings{AutoRegister: true, Name: "Single sign-on"}
+	err := a.db.QueryRowContext(ctx, `SELECT revision,oidc_enabled,auto_register,provider_name,issuer,client_id,client_secret
+  FROM login_settings WHERE id=1`).Scan(&s.Revision, &s.Enabled, &s.AutoRegister, &s.Name, &s.Issuer, &s.ClientID, &s.Secret)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
-	return s, err
+	if err != nil {
+		return s, err
+	}
+	// Passwords must keep working when the key file is lost, so treat the secret as missing.
+	if s.Secret, err = a.unseal(s.Secret); err != nil {
+		slog.Error("Could not decrypt the single sign-on client secret. Enter it again in Admin > Sign-in.", "error", err)
+		s.Secret = ""
+	}
+	return s, nil
+}
+
+// sealStoredSecret encrypts a client secret saved by an earlier version.
+func (a *app) sealStoredSecret(ctx context.Context) error {
+	var stored string
+	err := a.db.QueryRowContext(ctx, `SELECT client_secret FROM login_settings WHERE id=1`).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (stored == "" || strings.HasPrefix(stored, sealedPrefix))) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sealed, err := a.seal(stored)
+	if err != nil {
+		return err
+	}
+	_, err = a.db.ExecContext(ctx, `UPDATE login_settings SET client_secret=? WHERE id=1`, sealed)
+	return err
 }
 
 // Preserve deployments that already use environment-based sign-in.
@@ -37,8 +63,12 @@ func (a *app) migrateLegacyAuth(ctx context.Context) error {
 	if (mode != "oidc" && mode != "both") || issuer == "" || id == "" || secret == "" {
 		return nil
 	}
-	_, err := a.db.ExecContext(ctx, `INSERT INTO login_settings(id,password_enabled,oidc_enabled,issuer,client_id,client_secret)
-  VALUES (1,?,1,?,?,?) ON CONFLICT(id) DO NOTHING`, mode != "oidc", issuer, id, secret)
+	sealed, err := a.seal(secret)
+	if err != nil {
+		return err
+	}
+	_, err = a.db.ExecContext(ctx, `INSERT INTO login_settings(id,oidc_enabled,provider_name,issuer,client_id,client_secret)
+  VALUES (1,1,'authentik',?,?,?) ON CONFLICT(id) DO NOTHING`, issuer, id, sealed)
 	return err
 }
 
@@ -56,7 +86,7 @@ func (a *app) setupAccount(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "Setup is complete. Sign in to continue.")
 		return
 	}
-	id, ok := a.createLocalUser(w, r, input.Username, input.Password, true)
+	id, ok := a.createLocalUser(w, r, profileInput{Username: input.Username}, input.Password, false, true)
 	if !ok {
 		return
 	}
@@ -67,13 +97,16 @@ func (a *app) setupAccount(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-func (a *app) createLocalUser(w http.ResponseWriter, r *http.Request, username, password string, setup bool) (int64, bool) {
-	username = strings.TrimSpace(username)
-	if !usernamePattern.MatchString(username) || !passwordLengthAllowed(password) {
-		problem(w, 400, "Use a valid username and a password of at least 10 characters and at most 256 bytes")
+func (a *app) createLocalUser(w http.ResponseWriter, r *http.Request, profile profileInput, password string, admin, setup bool) (int64, bool) {
+	if message := profile.check(); message != "" {
+		problem(w, 400, message)
 		return 0, false
 	}
-	if !a.allowPasswordAttempt(r) {
+	if !passwordLengthAllowed(password) {
+		problem(w, 400, "Use a password of at least 10 characters and at most 256 bytes.")
+		return 0, false
+	}
+	if !a.allowPasswordAttempt(r, "") {
 		problem(w, 429, "Too many attempts. Try again in a minute.")
 		return 0, false
 	}
@@ -83,11 +116,11 @@ func (a *app) createLocalUser(w http.ResponseWriter, r *http.Request, username, 
 		return 0, false
 	}
 	var id int64
-	err = a.db.QueryRowContext(r.Context(), `INSERT INTO users(username,password)
-  SELECT ?,? WHERE NOT ? OR NOT EXISTS(SELECT 1 FROM users)
-  ON CONFLICT(username) DO NOTHING RETURNING id`, username, hash, setup).Scan(&id)
+	err = a.db.QueryRowContext(r.Context(), `INSERT INTO users(username,display_name,email,password,instance_admin,created)
+  SELECT ?,?,?,?,?,unixepoch() WHERE NOT ? OR NOT EXISTS(SELECT 1 FROM users)
+  ON CONFLICT(username) DO NOTHING RETURNING id`, profile.Username, profile.DisplayName, profile.Email, hash, admin || setup, setup).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		message := "That username is already in use"
+		message := "That username is already in use."
 		if setup {
 			message = "Setup is complete. Sign in to continue."
 		}
@@ -126,6 +159,13 @@ func (a *app) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/admin/login", a.requireAdmin(a.saveLoginSettings))
 	mux.HandleFunc("POST /api/admin/login/test", a.requireAdmin(a.testLoginProvider))
 	mux.HandleFunc("GET /api/admin/users", a.requireAdmin(a.listAdminUsers))
+	mux.HandleFunc("GET /api/admin/logs", a.requireAdmin(a.listLogs))
+	mux.HandleFunc("GET /api/admin/users/{user}/avatar", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, _ account) {
+		if id, ok := pathID(w, r, "user"); ok {
+			a.sendAvatar(w, r, id)
+		}
+	}))
+	mux.HandleFunc("PUT /api/admin/users/{user}", a.requireAdmin(a.updateAdminUser))
 	mux.HandleFunc("DELETE /api/admin/users/{user}", a.requireAdmin(a.deleteAdminUser))
 	mux.HandleFunc("PUT /api/admin/users/{user}/password", a.requireAdmin(a.resetUserPassword))
 	mux.HandleFunc("DELETE /api/admin/users/{user}/sso", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, _ account) {
@@ -134,11 +174,16 @@ func (a *app) registerAdmin(mux *http.ServeMux) {
 		}
 	}))
 	mux.HandleFunc("POST /api/admin/users", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, _ account) {
-		var input struct{ Username, Password string }
+		var input struct {
+			profileInput
+			Password string
+			Admin    bool
+		}
 		if !decode(w, r, &input) {
 			return
 		}
-		if _, ok := a.createLocalUser(w, r, input.Username, input.Password, false); ok {
+		if _, ok := a.createLocalUser(w, r, input.profileInput, input.Password, input.Admin, false); ok {
+			slog.Info("User added", "username", input.Username)
 			w.WriteHeader(204)
 		}
 	}))
@@ -165,7 +210,8 @@ func (a *app) testLoginProvider(w http.ResponseWriter, r *http.Request, _ accoun
 		return
 	}
 	if _, err := discoverProvider(r.Context(), strings.TrimSpace(input.Issuer)); err != nil {
-		problem(w, 400, "Could not discover an OIDC provider at that issuer URL")
+		slog.Warn("Single sign-on test failed", "error", err)
+		problem(w, 400, "Could not find an OpenID Connect provider at that issuer address.")
 		return
 	}
 	w.WriteHeader(204)
@@ -174,7 +220,7 @@ func (a *app) testLoginProvider(w http.ResponseWriter, r *http.Request, _ accoun
 func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user account) {
 	var s struct {
 		Revision                             int64
-		Password, Enabled, AutoRegister      bool
+		Enabled, AutoRegister                bool
 		Name, Issuer, ClientID, ClientSecret string
 	}
 	if !decode(w, r, &s) {
@@ -186,7 +232,7 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 		return
 	}
 	if s.Name == "" {
-		s.Name = "authentik"
+		s.Name = "Single sign-on"
 	}
 	previous, err := a.settings(r.Context())
 	if err != nil {
@@ -194,7 +240,7 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 		return
 	}
 	if previous.Revision != s.Revision {
-		problem(w, 409, "Settings changed. Reopen Admin settings and retry.")
+		problem(w, 409, "These settings changed since you opened them. Close this and try again.")
 		return
 	}
 	if s.ClientSecret == "" {
@@ -202,33 +248,17 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 			s.ClientSecret = previous.Secret
 		}
 	}
-	if !s.Password && !s.Enabled {
-		problem(w, 400, "Keep at least one sign-in method enabled")
-		return
-	}
 	if s.Enabled {
 		if s.ClientID == "" || s.ClientSecret == "" {
-			problem(w, 400, "Enter the client ID and client secret")
+			problem(w, 400, "Enter the client ID and client secret.")
 			return
 		}
 		if _, err := discoverProvider(r.Context(), s.Issuer); err != nil {
-			problem(w, 400, "Could not discover an OIDC provider at that issuer URL")
+			problem(w, 400, "Could not find an OpenID Connect provider at that issuer address.")
 			return
 		}
 	}
-	if !s.Password {
-		var linked bool
-		err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM identities WHERE issuer=? AND user_id=?)`, s.Issuer, user.ID).Scan(&linked)
-		if err != nil {
-			serverError(w, err)
-			return
-		}
-		if !linked || !previous.Enabled || s.ClientID != previous.ClientID || s.Issuer != previous.Issuer {
-			problem(w, 400, "Enable both methods and link your administrator account before turning off passwords")
-			return
-		}
-	}
-	if s.Password && !s.Enabled {
+	if !s.Enabled {
 		var hasPassword bool
 		err := a.db.QueryRowContext(r.Context(), `SELECT password IS NOT NULL FROM users WHERE id=?`, user.ID).Scan(&hasPassword)
 		if err != nil {
@@ -236,18 +266,23 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 			return
 		}
 		if !hasPassword {
-			problem(w, 400, "Set a local password for the administrator before turning off OIDC")
+			problem(w, 400, "Give your own account a password in Users before turning off single sign-on.")
 			return
 		}
 	}
+	sealed, err := a.seal(s.ClientSecret)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	res, err := a.db.ExecContext(ctx, `INSERT INTO login_settings(id,password_enabled,oidc_enabled,auto_register,provider_name,issuer,client_id,client_secret)
-  SELECT 1,?,?,?,?,?,?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM login_settings WHERE id=1 AND revision=?)
-  ON CONFLICT(id) DO UPDATE SET revision=login_settings.revision+1,password_enabled=excluded.password_enabled,
+	res, err := a.db.ExecContext(ctx, `INSERT INTO login_settings(id,oidc_enabled,auto_register,provider_name,issuer,client_id,client_secret)
+  SELECT 1,?,?,?,?,?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM login_settings WHERE id=1 AND revision=?)
+  ON CONFLICT(id) DO UPDATE SET revision=login_settings.revision+1,
    oidc_enabled=excluded.oidc_enabled,auto_register=excluded.auto_register,provider_name=excluded.provider_name,
    issuer=excluded.issuer,client_id=excluded.client_id,client_secret=excluded.client_secret
-  WHERE login_settings.revision=?`, s.Password, s.Enabled, s.AutoRegister, s.Name, s.Issuer, s.ClientID, s.ClientSecret, s.Revision, s.Revision, s.Revision)
+  WHERE login_settings.revision=?`, s.Enabled, s.AutoRegister, s.Name, s.Issuer, s.ClientID, sealed, s.Revision, s.Revision, s.Revision)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -258,7 +293,7 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 		return
 	}
 	if changed == 0 {
-		problem(w, 409, "Settings changed. Reopen Admin settings and retry.")
+		problem(w, 409, "These settings changed since you opened them. Close this and try again.")
 		return
 	}
 	w.WriteHeader(204)

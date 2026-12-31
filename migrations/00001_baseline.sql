@@ -1,3 +1,5 @@
+-- +goose Up
+-- +goose StatementBegin
 CREATE TABLE IF NOT EXISTS users (
  id INTEGER PRIMARY KEY,
  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -165,3 +167,5 @@ CREATE TABLE IF NOT EXISTS gift_history (
  created INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE INDEX IF NOT EXISTS history_by_list ON gift_history(list_id,id);
+
+-- +goose StatementEnd

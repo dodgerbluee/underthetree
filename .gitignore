@@ -8,3 +8,5 @@
 /christmas
 /web/.angular/
 *.xlsx
+secret.key
+*.before-v*

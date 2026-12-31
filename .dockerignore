@@ -3,7 +3,11 @@
 !go.mod
 !go.sum
 !*.go
-!schema.sql
+!migrations
+!migrations/**
+!docker-entrypoint.sh
+!LICENSE
+!NOTICE
 !web
 !web/package.json
 !web/package-lock.json

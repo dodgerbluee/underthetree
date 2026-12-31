@@ -1,0 +1,164 @@
+<div class="settings-heading"><h1>Admin</h1></div>
+<nav class="navigation-tabs settings-tabs" aria-label="Admin sections">
+  @for (item of tabs; track item.id) {
+    <a [routerLink]="['/admin', item.id]" routerLinkActive ariaCurrentWhenActive="page">{{ item.label }}</a>
+  }
+</nav>
+@if (error && !modal && !confirming) {
+  <p class="message error" role="alert">{{ error }} @if (!loaded) { <button class="secondary" (click)="load()">Retry</button> }</p>
+}
+@if (!loaded) { @if (busy) { <p role="status" class="muted">Loading…</p> } }
+@else if (tab === 'users') {
+  <section class="panel form-panel settings-panel">
+    <div class="settings-card-heading"><h2>Users</h2><button class="primary" [disabled]="busy" (click)="openUser()">Add user</button></div>
+    <ul class="item-list">
+      @for (user of users; track user.id) {
+        <li><button type="button" class="item-row" [attr.data-focus-key]="'user-' + user.id" [disabled]="busy" (click)="openUser(user)">
+          <span class="avatar-button user-avatar" aria-hidden="true">
+            @if (user.hasAvatar) { <img [src]="'/api/admin/users/' + user.id + '/avatar'" alt=""> } @else { <span>{{ name(user).charAt(0).toUpperCase() }}</span> }
+          </span>
+          <span class="item-text"><strong>{{ name(user) }}</strong>
+            <span class="muted">{{ user.username }} · {{ user.lastLogin ? 'Last signed in ' + (user.lastLogin * 1000 | date:'mediumDate') : 'No sign-in recorded' }}</span></span>
+          <span class="badges">
+            @if (user.admin) { <span class="badge">Instance admin</span> }
+            @if (user.hasOidc) { <span class="badge">SSO</span> }
+            @if (user.disabled) { <span class="badge bad">Disabled</span> }
+          </span>
+        </button></li>
+      }
+    </ul>
+  </section>
+} @else if (tab === 'sign-in' && login) {
+  <section class="panel form-panel settings-panel">
+    <h2>Ways to sign in</h2>
+    <div class="settings-row">
+      <div><strong>Username and password</strong> <span class="badge good">On</span>
+        <p class="muted settings-help">Always available, so a problem with single sign-on never locks everyone out.</p></div>
+    </div>
+    <div class="settings-row">
+      <div><strong>New accounts</strong>
+        <p class="muted settings-help">{{ login.enabled && login.autoRegister ? 'An administrator adds people, or they join by signing in with ' + login.name + '.' : 'Only an administrator can add people.' }}</p></div>
+    </div>
+  </section>
+  <section class="panel form-panel settings-panel">
+    <h2>Single sign-on</h2>
+    <div class="settings-row">
+      @if (login.issuer) {
+        <div><strong>{{ login.name }}</strong> <span class="badge" [class.good]="login.enabled">{{ login.enabled ? 'On' : 'Off' }}</span>
+          <p class="muted settings-help">{{ login.issuer }}</p></div>
+        <div class="actions">
+          <button class="secondary" [disabled]="busy" (click)="test(login.issuer)">Test</button>
+          <button class="secondary" [disabled]="busy" (click)="openProvider()">Edit</button>
+          <button class="secondary" [disabled]="busy" (click)="confirming = 'remove-provider'">Remove</button>
+        </div>
+      } @else {
+        <div><strong>No provider yet</strong><p class="muted settings-help">Works with Authentik and other OpenID Connect providers.</p></div>
+        <button class="secondary" [disabled]="busy" (click)="openProvider()">Add provider</button>
+      }
+    </div>
+    <div class="settings-row">
+      <div><strong>Callback address</strong><p class="muted settings-help">Enter this at your provider: {{ login.callbackUrl }}</p></div>
+      <button class="secondary" (click)="copy(login.callbackUrl)">Copy address</button>
+    </div>
+  </section>
+} @else if (tab === 'logs') {
+  <section class="panel form-panel settings-panel">
+    <div class="settings-card-heading">
+      <h2>Logs</h2>
+      <div class="actions">
+        <div class="segmented-control" role="group" aria-label="Log level">
+          @for (item of levels; track item.id) { <button type="button" [attr.aria-pressed]="level === item.id" [disabled]="busy" (click)="setLevel(item.id)">{{ item.label }}</button> }
+        </div>
+        <button class="secondary" (click)="paused = !paused">{{ paused ? 'Resume' : 'Pause' }}</button>
+      </div>
+    </div>
+    <p class="muted settings-help">Newest first. Restarting the app clears this list.</p>
+    <ul class="item-list">
+      @for (item of logs; track $index) {
+        <li><button type="button" class="item-row" (click)="entry = item">
+          <span class="item-text"><span>{{ item.message }}</span><span class="muted">{{ item.time | date:'MMM d, h:mm:ss a' }}</span></span>
+          <span class="badges">@if (item.level === 'ERROR') { <span class="badge bad">Error</span> } @else if (item.level === 'WARN') { <span class="badge">Warning</span> }</span>
+        </button></li>
+      } @empty { <li class="muted item-empty">Nothing at this level since the app started.</li> }
+    </ul>
+  </section>
+}
+
+@if (entry; as item) {
+  <tracker-modal [title]="item.message" [description]="(item.time | date:'medium') ?? ''" (dismiss)="entry = undefined">
+    <pre class="log-detail">{{ item.detail || 'No further details.' }}</pre>
+  </tracker-modal>
+}
+@if (modal === 'user') {
+  <tracker-modal [title]="editing ? 'Edit ' + name(editing) : 'Add user'" [busy]="busy" [error]="confirming ? '' : error" [watch]="form" (dismiss)="close()">
+    <form (ngSubmit)="saveUser()" autocomplete="off">
+      <div class="fields">
+        <label>Name <input name="displayName" autocomplete="off" [(ngModel)]="form.displayName" maxlength="80"></label>
+        <label>Username <input name="username" autocomplete="off" autocapitalize="none" [(ngModel)]="form.username" required maxlength="40"></label>
+        <label>Email (optional) <input name="email" type="email" autocomplete="off" [(ngModel)]="form.email" maxlength="254"></label>
+        @if (!(editingSelf && editing?.hasPassword)) {
+          <label>{{ editing ? 'New password' : 'Password' }}
+            <input name="password" type="password" autocomplete="new-password" [(ngModel)]="form.password" minlength="10" maxlength="256"
+              [required]="!editing" [placeholder]="editing ? (editing.hasPassword ? 'Leave blank to keep it' : 'None yet') : ''"></label>
+        }
+      </div>
+      <div>
+        <label class="check-field"><input type="checkbox" name="admin" [(ngModel)]="form.admin" [disabled]="editingSelf"> Instance admin</label>
+        <p class="muted settings-help">Can manage users, sign-in and logs. Gift lists stay private to their owners.</p>
+      </div>
+      @if (editing) {
+        <div>
+          <label class="check-field"><input type="checkbox" name="disabled" [(ngModel)]="form.disabled" [disabled]="editingSelf"> Disabled</label>
+          <p class="muted settings-help">{{ editingSelf ? 'You cannot disable yourself or remove your own admin access.' : 'Signs them out and stops them signing in. Their lists are kept.' }}</p>
+        </div>
+        @if (editing.hasOidc) {
+          <div class="settings-row">
+            <div><strong>Single sign-on</strong> <span class="badge good">Connected</span>
+              @if (!editing.hasPassword) { <p class="muted settings-help">Set a password before disconnecting it.</p> }</div>
+            <button type="button" class="secondary" [disabled]="!editing.hasPassword" (click)="error = ''; confirming = 'disconnect'">Disconnect</button>
+          </div>
+        }
+      }
+      <modal-actions>
+        @if (editing && !editingSelf) { <button type="button" class="ghost delete extra" (click)="error = ''; confirming = 'delete'">Delete user</button> }
+        <button class="primary">{{ busy ? 'Saving…' : editing ? 'Save user' : 'Add user' }}</button>
+      </modal-actions>
+    </form>
+  </tracker-modal>
+}
+@if (confirming === 'delete' && editing; as user) {
+  <confirm-modal [title]="'Delete ' + name(user) + '?'" action="Delete user" [busy]="busy" [error]="error" (confirm)="deleteUser(user)" (dismiss)="cancelConfirm()">
+    <p>This removes the account, signs it out everywhere and stops single sign-on from creating it again. To keep the account for later, disable it instead.</p>
+  </confirm-modal>
+}
+@if (confirming === 'disconnect' && editing; as user) {
+  <confirm-modal [title]="'Disconnect single sign-on for ' + name(user) + '?'" action="Disconnect" [busy]="busy" [error]="error" (confirm)="disconnectUser(user)" (dismiss)="cancelConfirm()">
+    <p>They will sign in with their password. They can connect again under Settings > Account.</p>
+  </confirm-modal>
+}
+@if (confirming === 'remove-provider' && login) {
+  <confirm-modal [title]="'Remove ' + login.name + '?'" action="Remove provider" [busy]="busy" [error]="error" (confirm)="removeProvider()" (dismiss)="cancelConfirm()">
+    <p>People without a password will not be able to sign in until you set one for them in Users. Accounts and gift lists are kept.</p>
+  </confirm-modal>
+}
+@if (modal === 'provider' && login) {
+  <tracker-modal [title]="login.issuer ? 'Edit provider' : 'Add provider'" [busy]="busy" [error]="error" [watch]="provider" (dismiss)="close()">
+    <form (ngSubmit)="saveProvider()">
+      <div class="fields">
+        <label>Name <input name="providerName" [(ngModel)]="provider.name" maxlength="80" placeholder="Shown on the sign-in button"></label>
+        <label>Issuer address <input name="issuer" type="url" [(ngModel)]="provider.issuer" maxlength="2000" required></label>
+        <label>Client ID <input name="clientId" [(ngModel)]="provider.clientId" maxlength="1000" autocomplete="off" required></label>
+        <label>Client secret <input name="clientSecret" type="password" [(ngModel)]="provider.clientSecret" maxlength="4000" autocomplete="new-password"
+          [placeholder]="login.hasSecret ? 'Saved. Leave blank to keep it' : ''"></label>
+      </div>
+      @if (login.hasSecret) { <p class="muted settings-help">Changing the address or client ID needs the secret again.</p> }
+      <label class="check-field"><input type="checkbox" name="enabled" [(ngModel)]="provider.enabled"> Offer it on the sign-in page</label>
+      <label class="check-field"><input type="checkbox" name="autoRegister" [(ngModel)]="provider.autoRegister"> Create an account the first time someone signs in with it</label>
+      @if (tested) { <p class="message dialog-message" role="status">{{ tested }}</p> }
+      <modal-actions>
+        <button type="button" class="ghost extra" [disabled]="!provider.issuer.trim()" (click)="test(provider.issuer.trim(), true)">Test connection</button>
+        <button class="primary">{{ busy ? 'Working…' : 'Save provider' }}</button>
+      </modal-actions>
+    </form>
+  </tracker-modal>
+}
