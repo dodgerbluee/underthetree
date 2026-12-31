@@ -135,7 +135,7 @@ func (a *app) handler(root string) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { problem(w, 404, "Endpoint not found") })
 	mux.HandleFunc("GET /healthz", a.health)
 	mux.Handle("/", webFiles(root))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -147,7 +147,7 @@ func (a *app) handler(root string) http.Handler {
 			}
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func reply(w http.ResponseWriter, status int, data any) {
