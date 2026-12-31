@@ -53,7 +53,7 @@ The 2026 workbook’s Family tab repeats the 2025 gift entries. If that tab is a
 
 ## Deploy with Portainer
 
-GitHub Actions publishes `linux/amd64` and `linux/arm64` images to `ghcr.io/dodgerbluee/underthetree`. Pushes to `main` or `master` publish `dev` and `sha-<commit>` tags. Run **Promote Dev to Production** in GitHub Actions with the confirmation `promote` to publish the tested `dev` digest as `latest` and create a GitHub release. Optionally supply the tested digest to prevent promoting a newer build.
+GitHub Actions publishes `linux/amd64` and `linux/arm64` images to `ghcr.io/dodgerbluee/underthetree`. Pushes to `main` publish `dev` and `sha-<commit>` tags. Run **Promote to latest** in GitHub Actions to publish the tested `dev` image as `latest` and create a GitHub release. To go back, run it with an earlier version.
 
 The release number is built into the image and shown in the account menu. It comes from `VERSION`. If that version is already released, the build uses the next patch number, so edit `VERSION` only for a minor or major release.
 
