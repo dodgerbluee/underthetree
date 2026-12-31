@@ -1,0 +1,623 @@
+<ng-template #totalsToggle>
+  <button type="button" class="totals-toggle" (click)="totalsVisible = !totalsVisible"
+    [attr.aria-label]="totalsVisible ? 'Hide all dollar totals' : 'Show all dollar totals'"
+    [title]="totalsVisible ? 'Hide all dollar totals' : 'Show all dollar totals'">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+      <circle cx="12" cy="12" r="3"/>
+      @if (totalsVisible) { <path d="M3 3l18 18"/> }
+    </svg>
+  </button>
+</ng-template>
+
+<ng-template #stockingBadge>
+  <span class="stocking-badge" title="Stocking">
+    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+      <rect x="7" y="2" width="10" height="4" rx="1"/>
+      <path d="M8 6v5H6a3.5 3.5 0 0 0 0 7h5a5 5 0 0 0 5-5V6M6 11q3 3 0 7m10-6q-4 0-4 5"/>
+    </svg>
+    <span>Stocking</span>
+  </span>
+</ng-template>
+
+<ng-template #sharedFields>
+  <label>Status
+    <select [(ngModel)]="changes.status" [disabled]="busy">
+      <option value="">No change</option>
+      @for (status of statuses; track status) { <option [value]="status">{{ status }}</option> }
+    </select>
+  </label>
+  <label>From
+    <select [(ngModel)]="changes.giver" [disabled]="busy">
+      <option value="">No change</option>
+      @for (giver of givers; track giver) { <option [value]="giver">{{ giver }}</option> }
+      <option value="other">Other…</option>
+      <option value="clear">Clear giver</option>
+    </select>
+  </label>
+  @if (changes.giver === 'other') {
+    <label class="custom-giver">Giver name
+      <input [(ngModel)]="changes.customGiver" maxlength="100" [disabled]="busy">
+    </label>
+  }
+</ng-template>
+
+@if (error && !hasOpenModal && !(selecting && tab === 'lists')) {
+  <p class="message error" role="alert">{{ error }} @if (loadFailed) { <button class="secondary" (click)="show(tab)">Retry</button> }</p>
+}
+@if (tab === 'checklist') {
+  <section class="checklist" aria-labelledby="checklist-heading" [attr.aria-busy]="busy">
+    <div class="workspace-controls checklist-heading">
+      <h1 id="checklist-heading">Christmas Checklist</h1>
+      <div class="actions">
+      <div class="year-control">
+        <button class="icon-button" aria-label="Previous year" [disabled]="busy || checklistYear <= 1900" (click)="loadChecklist(checklistYear - 1)">‹</button>
+        <input aria-label="Checklist year" #taskYear type="number" min="1900" max="9999" required [value]="checklistYear" [disabled]="busy"
+          (change)="taskYear.validity.valid ? loadChecklist(taskYear.valueAsNumber) : taskYear.valueAsNumber = checklistYear">
+        <button class="icon-button" aria-label="Next year" [disabled]="busy || checklistYear >= 9999" (click)="loadChecklist(checklistYear + 1)">›</button>
+      </div>
+        <button class="primary" [disabled]="busy" (click)="openTask()">＋ Add task</button>
+      </div>
+    </div>
+    <div class="panel checklist-panel">
+      <div class="task-summary">
+        <strong aria-live="polite">{{ completedTasks }} of {{ tasks.length }} tasks complete</strong>
+        <progress aria-label="Checklist completion" [value]="completedTasks" [max]="tasks.length || 1"></progress>
+      </div>
+      <ul class="tasks">
+        @for (task of tasks; track task.id) {
+          <li>
+            <label class="check-field">
+              <input type="checkbox" #check [checked]="task.done" [disabled]="busy" (change)="toggleTask(task, check)">
+              <span>{{ task.name }}</span>
+            </label>
+            <span class="task-period" [class.yearly]="task.yearly">{{ task.yearly ? 'Yearly' : 'One-time' }}</span>
+            <button class="task-remove" type="button" [attr.aria-label]="'Remove ' + task.name" title="Remove task" [disabled]="busy" (click)="removingTask = task">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+            </button>
+          </li>
+        } @empty {
+          @if (!busy && !error) { <li class="task-empty">Nothing on this list yet. Choose Add task to start. Yearly tasks start fresh each Christmas. One-time tasks stay in {{ checklistYear }}.</li> }
+        }
+      </ul>
+    </div>
+  </section>
+  @if (newTask; as task) {
+    <tracker-modal title="Add task" size="compact" [busy]="busy" [error]="error" [watch]="task" (dismiss)="closeTask()">
+      <form (ngSubmit)="addTask(task)">
+        <label>Task <input name="task" [(ngModel)]="task.name" placeholder="e.g. Send Christmas cards" maxlength="200" required></label>
+        <label>Frequency <select name="frequency" [(ngModel)]="task.yearly">
+          <option [ngValue]="true">Yearly</option>
+          <option [ngValue]="false">One-time</option>
+        </select></label>
+        <modal-actions><button class="primary" [disabled]="!task.name.trim()">{{ busy ? 'Saving…' : 'Add task' }}</button></modal-actions>
+      </form>
+    </tracker-modal>
+  }
+  @if (removingTask; as task) {
+    <confirm-modal [title]="'Remove ' + task.name + '?'" action="Remove task" [busy]="busy" [error]="error" (confirm)="removeTask(task)" (dismiss)="removingTask = undefined; error = ''">
+      <p>This removes it from {{ checklistYear }}{{ task.yearly ? ' and all later years. Earlier years keep it.' : '.' }}</p>
+    </confirm-modal>
+  }
+} @else {
+  <div class="workspace-controls">
+    @if (tab === 'lists') {
+      <div class="list-toolbar">
+        <div class="group-switcher" #switcher
+          (document:click)="dismissGroupMenuOutside(switcher, $event.target)"
+          (document:focusin)="dismissGroupMenuOutside(switcher, $event.target)"
+          (keydown.escape)="groupMenuOpen = false; groupTrigger.focus()">
+          <h1>
+            <button class="list-picker" type="button" #groupTrigger [disabled]="busy"
+              [attr.aria-expanded]="groupMenuOpen" (click)="groupMenuOpen = !groupMenuOpen">
+              <span>{{ list?.group || 'Gift lists' }}<span class="mobile-year"> · {{ year }}</span></span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+          </h1>
+          @if (groupMenuOpen) {
+            <div class="group-menu">
+              @for (item of groupChoices; track item.id) {
+                <button type="button" [attr.aria-current]="item.id === list?.id ? 'true' : null"
+                  (click)="groupMenuOpen = false; groupTrigger.focus(); selectList(item)">
+                  {{ item.group }}@if (item.role !== 'owner') { · {{ item.owner }} · {{ item.year }} }
+                </button>
+              }
+              @if (groupChoices.length) { <hr> }
+              <button type="button" aria-haspopup="dialog" (click)="groupMenuOpen = false; openListOptions(groupTrigger)">List options</button>
+              @if (list) {
+                <button type="button" aria-haspopup="dialog" (click)="showHistory(groupTrigger)">Gift history</button>
+              }
+            </div>
+          }
+        </div>
+          <div class="year-control">
+            <button type="button" class="icon-button" aria-label="Previous year" [disabled]="busy || year <= 1900" (click)="chooseYear(year - 1)">‹</button>
+            <input id="year" aria-label="Year" #yearInput type="number" min="1900" max="9999" list="known-years" [value]="year" (change)="yearInput.validity.valid && yearInput.value && chooseYear(yearInput.valueAsNumber)" [disabled]="busy">
+            <button type="button" class="icon-button" aria-label="Next year" [disabled]="busy || year >= 9999" (click)="chooseYear(year + 1)">›</button>
+          </div>
+          <datalist id="known-years">@for (option of years; track option) { <option [value]="option"></option> }</datalist>
+        <div class="actions">
+          @if (list?.role === 'owner') {
+            <button class="secondary share" #shareTrigger [disabled]="busy" (click)="showSharing(shareTrigger)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M5 11H3v10h18V11h-2"/></svg>Share</button>
+          }
+          @if (canEdit) {
+            @if (gifts.length) {
+              <button class="secondary select-mode" [attr.aria-pressed]="selecting" [disabled]="busy" (click)="selecting ? stopSelecting() : selecting = true">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3 3 7-7"/></svg>
+                Select<span class="screen-reader-only"> gifts</span>
+              </button>
+            }
+            @if (!selecting) {
+              <button class="primary" [disabled]="busy" (click)="editGift()">＋ Add gift</button>
+            }
+          }
+        </div>
+      </div>
+    } @else {
+      <div class="actions"><h1>Compare years</h1><ng-container *ngTemplateOutlet="totalsToggle" /></div>
+      <div class="panel filters workspace-compare-filters">
+        <label>List owner <select [(ngModel)]="compareOwner" [disabled]="busy" (ngModelChange)="loadComparison()">
+          @if (store.user; as user) { <option [value]="user.username">{{ user.username }}</option> }
+          @for (owner of owners; track owner) { @if (owner !== store.user?.username) { <option [value]="owner">{{ owner }}</option> } }
+        </select></label>
+        <label>First year <select [(ngModel)]="leftYear" [disabled]="busy" (ngModelChange)="loadComparison()">@for (option of comparisonYears; track option) { <option [ngValue]="option">{{ option }}</option> }</select></label>
+        <label>Second year <select [(ngModel)]="rightYear" [disabled]="busy" (ngModelChange)="loadComparison()">@for (option of comparisonYears; track option) { <option [ngValue]="option">{{ option }}</option> }</select></label>
+        <label>Recipient <select [(ngModel)]="compareRecipient" [disabled]="busy"><option [ngValue]="0">All recipients</option>@for (person of comparison; track person.id) { <option [ngValue]="person.id">{{ person.recipient }}</option> }</select></label>
+      </div>
+    }
+  </div>
+  @if (tab === 'lists') {
+    <div class="workspace">
+      <div class="list-content">
+        @if (listOptionsOpen) {
+          <tracker-modal title="List options" [returnTo]="returnTarget" [busy]="busy" [error]="error" (dismiss)="closeListOptions()">
+            <div class="options-fields">
+              <div class="toolbar-field">
+                <label for="year-options">Year</label>
+                <div class="year-control">
+                  <button type="button" class="icon-button" aria-label="Previous year" [disabled]="busy || year <= 1900" (click)="chooseYear(year - 1)">‹</button>
+                  <input id="year-options" #yearOptionsInput type="number" min="1900" max="9999" list="known-years" [value]="year" (change)="yearOptionsInput.validity.valid && yearOptionsInput.value && chooseYear(yearOptionsInput.valueAsNumber)" [disabled]="busy">
+                  <button type="button" class="icon-button" aria-label="Next year" [disabled]="busy || year >= 9999" (click)="chooseYear(year + 1)">›</button>
+                </div>
+              </div>
+              @if (giftSections.length > 1) {
+                <label>Jump to recipient
+                  <select #recipientJumpOptions (change)="jumpFromOptions(recipientJumpOptions)">
+                    <option value="">Choose recipient</option>
+                    @for (section of giftSections; track section.id) { <option [value]="section.id">{{ section.name }}</option> }
+                  </select>
+                </label>
+              }
+              @if (canEdit && giftSections.length > 1) {
+                <div class="recipient-order">
+                  <h3>Recipient order</h3>
+                  @for (section of giftSections; track section.id; let i = $index) {
+                    <div class="order-row">
+                      <span>{{ i + 1 }}. {{ section.name }}</span>
+                      <button type="button" class="icon-button" [attr.aria-label]="'Move ' + section.name + ' up'"
+                        [disabled]="busy || $first" (click)="moveRecipient(section.id, i - 1)">↑</button>
+                      <button type="button" class="icon-button" [attr.aria-label]="'Move ' + section.name + ' down'"
+                        [disabled]="busy || $last" (click)="moveRecipient(section.id, i + 1)">↓</button>
+                    </div>
+                  }
+                  <span class="screen-reader-only" role="status">{{ orderMessage }}</span>
+                </div>
+              }
+              @if (list) {
+                <div class="actions">
+                  @if (list.role === 'owner') { <button class="secondary" type="button" [disabled]="busy" (click)="openShareFromOptions()">Share</button> }
+                  <button class="secondary" type="button" [disabled]="busy" (click)="openCreateGroupFromOptions()">Add group to {{ year }}</button>
+                </div>
+              }
+            </div>
+          </tracker-modal>
+        }
+        @if (creating) {
+          <tracker-modal [title]="'Add a group to ' + year" size="compact" [returnTo]="returnTarget" [watch]="[newGroup, newGroupId]" [busy]="busy" [error]="error" (dismiss)="closeCreateGroup()">
+            <form (ngSubmit)="createList()">
+              <label>Group <select name="group" [(ngModel)]="newGroupId">
+                <option [ngValue]="0">Create a new group</option>
+                @for (group of groups; track group.id) { <option [ngValue]="group.id">{{ group.name }}</option> }
+              </select></label>
+              @if (!newGroupId) { <label>Group name <input name="newGroup" [(ngModel)]="newGroup" placeholder="e.g. Extended Family" required maxlength="100"></label> }
+              <modal-actions><button class="primary" [disabled]="!newGroupId && !newGroup.trim()">{{ busy ? 'Saving…' : 'Add group' }}</button></modal-actions>
+            </form>
+          </tracker-modal>
+        }
+        @if (list; as active) {
+          @if (active.role !== 'owner') { <p class="muted attribution">Shared by {{ active.owner }} · {{ active.role | titlecase }}</p> }
+          <div class="list-summary">
+            <div><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 20v-2q0-4 7-4t7 4v2m0-16a4 4 0 0 1 0 8m3 3q3 1 3 5"/></svg><span>Recipients</span><strong>{{ giftSections.length }}</strong></div>
+            <div title="Excludes wish list and stocking items"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v9h14v-9M12 21V8C1 9 6-4 12 8c6-12 11 1 0 0Z"/></svg><span>Total gifts</span><strong>{{ giftCount(gifts) }}</strong></div>
+            <div class="total-value">
+              <span>Total value</span><ng-container *ngTemplateOutlet="totalsToggle" />
+              <strong aria-live="polite">{{ totalsVisible ? (total(gifts) | currency) : '••••' }}</strong>
+              @if (unpriced(gifts)) { <small>{{ unpriced(gifts) }} unpriced</small> }
+            </div>
+            <section class="gift-progress" aria-label="Gift progress">
+              @for (stage of progress; track stage.label) {
+                <div [attr.data-stage]="stage.label" [title]="stage.count + ' of ' + stage.total + ' gifts ' + stage.label.toLowerCase()">
+                  <span>{{ stage.label }}</span>
+                  <span class="progress-track" aria-hidden="true"><span [style.width.%]="stage.percent"></span></span>
+                  <b>{{ stage.percent }}%</b>
+                </div>
+              }
+            </section>
+          </div>
+          @if (pendingMerge; as merge) {
+            <confirm-modal title="Merge gifts?" action="Merge gifts" [danger]="false" [busy]="busy" [error]="error" (confirm)="confirmMerge()" (dismiss)="pendingMerge = undefined; error = ''">
+              <p>Combine these items into one gift for <strong>{{ merge.target.recipient }}</strong>?</p>
+              <ul class="merge-preview">
+                @for (item of merge.items; track item.id) {
+                  <li>{{ item.name }}</li>
+                }
+              </ul>
+              <p class="muted">Each item keeps its own price and status. You can separate them later.</p>
+            </confirm-modal>
+          }
+          @if (historyEvents; as events) {
+            <tracker-modal title="Gift history" [returnTo]="returnTarget" [busy]="busy" [error]="error" (dismiss)="closeHistory()">
+              <p class="muted">{{ active.group }} · {{ active.year }} · Last 100 changes</p>
+              <ol class="gift-history">
+                @for (entry of events; track entry.id) {
+                  <li>
+                    <strong>{{ entry.action }} · {{ entry.recipient }}</strong>
+                    <span>{{ entry.items }}</span>
+                    <small class="muted">{{ entry.actor }} · {{ entry.created * 1000 | date:'medium' }}</small>
+                  </li>
+                } @empty {
+                  @if (!error) { <li>{{ busy ? 'Loading history…' : 'No changes recorded yet.' }}</li> }
+                }
+              </ol>
+            </tracker-modal>
+          }
+          @if (sharing) {
+            <tracker-modal [title]="'Share ' + active.group + ' for ' + active.year" description="Viewers can look. Editors can also change gifts." [returnTo]="returnTarget"
+              [busy]="busy" [error]="revoking ? '' : error" [watch]="shareDraft.username" (dismiss)="closeSharing()">
+              <form class="inline-form" (ngSubmit)="saveShare(shareDraft)">
+                <label>Username <input name="shareUser" autocomplete="off" autocapitalize="none" [(ngModel)]="shareDraft.username" required maxlength="40"></label>
+                <label>Access <select name="shareRole" [(ngModel)]="shareDraft.role"><option value="viewer">Viewer</option><option value="editor">Editor</option></select></label>
+                <button class="primary" [disabled]="!shareDraft.username.trim()">Add person</button>
+              </form>
+              @for (person of shares; track person.username) {
+                <div class="share-row">
+                  <span>{{ person.username }}</span>
+                  <div class="actions">
+                    <select class="share-role" [attr.aria-label]="'Access for ' + person.username" [ngModel]="person.role" (ngModelChange)="saveShare({ username: person.username, role: $event })">
+                      <option value="viewer">Viewer</option><option value="editor">Editor</option></select>
+                    <button class="secondary" [attr.aria-label]="'Remove ' + person.username" (click)="error = ''; revoking = person">Remove</button>
+                  </div>
+                </div>
+              } @empty { <p class="muted item-empty">Only you can see this list.</p> }
+            </tracker-modal>
+          }
+          @if (revoking; as person) {
+            <confirm-modal [title]="'Stop sharing with ' + person.username + '?'" action="Remove access" [busy]="busy" [error]="error" (confirm)="revokeShare(person.username)" (dismiss)="revoking = undefined; error = ''">
+              <p>They will no longer see {{ active.group }} for {{ active.year }}. Changes they made are kept.</p>
+            </confirm-modal>
+          }
+          @if (openedBundle; as bundle) {
+            <tracker-modal [title]="editingBundle ? 'Edit all items' : 'Combined gift'" [watch]="changes" [busy]="busy" [error]="error" (dismiss)="closeBundle()">
+              <div class="bundle-total">
+                <strong>{{ bundle.gift.recipient }} · {{ bundle.items.length }} items</strong>
+                <span>{{ bundle.price === null ? 'Unpriced' : (bundle.price | currency) }}{{ bundle.partial ? ' + unpriced items' : '' }}</span>
+              </div>
+              @if (editingBundle) {
+                <div class="bundle-editor">
+                  <p class="muted">Changes apply to all {{ bundle.items.length }} items. Each item keeps its name and price.</p>
+                  <div class="fields">
+                    <ng-container *ngTemplateOutlet="sharedFields" />
+                    <label>Category
+                      <select [(ngModel)]="changes.category" [disabled]="busy">
+                        <option value="">No change</option>
+                        <option value="Stocking">Stocking</option>
+                        <option value="other">Other…</option>
+                        <option value="clear">Clear category</option>
+                      </select>
+                    </label>
+                    @if (changes.category === 'other') {
+                      <label>Category name <input [(ngModel)]="changes.customCategory" maxlength="100" [disabled]="busy"></label>
+                    }
+                  </div>
+                  <label class="check-field"><input type="checkbox" [(ngModel)]="changes.replaceNotes" [disabled]="busy">Replace notes on all items</label>
+                  @if (changes.replaceNotes) {
+                    <label>New notes <textarea [(ngModel)]="changes.notes" [disabled]="busy" maxlength="4000" rows="3" placeholder="Leave blank to clear notes"></textarea></label>
+                  }
+                  <modal-actions [leave]="leaveBundleEdit"><button class="primary" [disabled]="!changes.valid" (click)="applyChanges()">{{ busy ? 'Saving…' : 'Save all items' }}</button></modal-actions>
+                </div>
+              } @else {
+                @for (item of bundle.items; track item.id) {
+                  <div class="bundle-item">
+                    <div class="gift-info">
+                      <div class="gift-title">
+                        <span>{{ item.name }}</span>
+                        <span class="price">{{ item.priceCents === null ? '—' : (item.priceCents / 100 | currency) }}</span>
+                      </div>
+                      <div class="gift-meta">
+                        <span class="status" [attr.data-status]="item.status">{{ item.status }}</span>
+                        @if (item.giver) { <span class="giver" [attr.data-giver]="item.giver.trim().toLowerCase()">{{ item.giver }}</span> }
+                        @if (isStocking(item)) { <ng-container *ngTemplateOutlet="stockingBadge" /> }
+                        @else if (item.category && item.category !== item.status) { <span>{{ item.category }}</span> }
+                        @if (item.splitCount > 1) { <span>Split across {{ item.splitCount }} recipients</span> }
+                        @if (item.manualGiftNumber || (!item.numbered && item.giftNumber)) { <span>Original label {{ item.manualGiftNumber || item.giftNumber }}</span> }
+                      </div>
+                      @if (item.notes) { <p class="gift-note">{{ item.notes }}</p> }
+                    </div>
+                    @if (canEdit) {
+                      <button class="secondary" [disabled]="busy" [attr.aria-label]="'Edit ' + item.name" (click)="editGift(item)">Edit</button>
+                    }
+                  </div>
+                }
+                @if (canEdit) {
+                  <div class="dialog-actions">
+                    <button class="secondary" [disabled]="busy" (click)="separateGift(bundle.gift)">Separate gifts</button>
+                    <button class="primary" [disabled]="busy" (click)="editingBundle = true">Edit all items</button>
+                  </div>
+                }
+              }
+            </tracker-modal>
+          }
+          @if (draft; as gift) {
+            <tracker-modal [title]="gift.id ? 'Edit gift' : 'Add gift'" [watch]="gift" [busy]="busy" [error]="deleting ? '' : error" (dismiss)="closeGift()">
+              <form (ngSubmit)="saveGift()">
+                <div class="gift-recipients">
+                  @for (placement of gift.recipients; track placement; let number = $index) {
+                    <div class="gift-recipient-fields">
+                      <label>{{ gift.recipients.length === 1 ? 'Recipient' : 'Recipient ' + (number + 1) }}
+                        <select [id]="'gift-recipient-' + (number + 1)" [name]="'recipient-' + number"
+                          [ngModel]="placement.newRecipient ? null : placement.recipient"
+                          (ngModelChange)="selectRecipient(placement, $event)">
+                          <option [ngValue]="''" disabled>Choose recipient</option>
+                          @for (name of recipientNames; track name) { <option [ngValue]="name">{{ name }}</option> }
+                          <option [ngValue]="null">+ New recipient</option>
+                        </select>
+                      </label>
+                      @if (destinationGroups.length > 1) {
+                        <label>{{ gift.recipients.length === 1 ? 'Group' : 'Group ' + (number + 1) }}
+                          <select [name]="'destination-' + number" [(ngModel)]="placement.groupId" (ngModelChange)="placement.groupChosen = true">
+                            @for (group of destinationGroups; track group.id) { <option [ngValue]="group.id">{{ group.name }}</option> }
+                          </select>
+                        </label>
+                      }
+                      @if (gift.recipients.length > 1) {
+                        <button class="secondary remove-recipient" type="button" [attr.aria-label]="'Remove recipient ' + (number + 1)" (click)="gift.recipients.splice(number, 1)">Remove</button>
+                      }
+                    </div>
+                    @if (placement.newRecipient) {
+                      <label>New recipient name
+                        <input [name]="'new-recipient-' + number" [ngModel]="placement.recipient"
+                          (ngModelChange)="changeRecipient(placement, $event)" required maxlength="100">
+                      </label>
+                    }
+                  }
+                  <div class="actions">
+                    <button class="secondary" type="button" [disabled]="gift.recipients.length >= 20" (click)="addRecipient(gift)">+ Add recipient</button>
+                    @if (gift.recipients.length > 1) {
+                      <div class="segmented-control" role="group" aria-label="Price distribution">
+                        <button type="button" [attr.aria-pressed]="gift.distribution === 'split'" (click)="gift.distribution = 'split'">Split</button>
+                        <button type="button" [attr.aria-pressed]="gift.distribution === 'duplicate'" (click)="gift.distribution = 'duplicate'">Duplicate</button>
+                      </div>
+                    }
+                  </div>
+                  @if (gift.recipients.length > 1) {
+                    <p class="muted settings-help">{{ gift.distribution === 'split' ? 'Divide the price across recipients.' : 'Give each recipient an entry at the full price.' }}</p>
+                  }
+                </div>
+                <div class="fields">
+                  <label>Gift <input name="gift" [(ngModel)]="gift.name" required maxlength="300"></label>
+                  <div class="gift-price-field">
+                    <div class="tax-price-controls">
+                      <label>Price <input name="price" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" [ngModel]="gift.price" (ngModelChange)="changeGiftPrice(gift, $event)"></label>
+                      <button class="secondary" type="button" [disabled]="busy || gift.price === null || store.taxRatePpm == null || !!addedTax" (click)="addTaxToGift(gift)">Add tax</button>
+                    </div>
+                    @if (addedTax; as tax) {
+                      <p class="muted settings-help" role="status">Includes {{ tax.cents / 100 | currency }} tax at {{ tax.ratePpm / 10000 | number:'1.0-4' }}%.
+                        <button class="text-button" type="button" (click)="undoGiftTax(gift)">Undo</button>
+                      </p>
+                    } @else if (store.taxRatePpm == null) {
+                      <p class="muted settings-help">Set a rate in Settings > Gifts.</p>
+                    }
+                  </div>
+                  <label>Status <select name="status" [(ngModel)]="gift.status">@for (status of statuses; track status) { <option [value]="status">{{ status }}</option> }</select></label>
+                  <div class="giver-field">
+                    <label>From
+                      <select name="giver" [ngModel]="customGiver ? 'other' : gift.giver" (ngModelChange)="changeGiver(gift, $event)">
+                        <option value="">Not specified</option>
+                        @for (giver of givers; track giver) { <option [value]="giver">{{ giver }}</option> }
+                        <option value="other">Other…</option>
+                      </select>
+                    </label>
+                    @if (customGiver) {
+                      <label>Giver name <input name="customGiver" [(ngModel)]="gift.giver" maxlength="100"></label>
+                    }
+                  </div>
+                  <div class="category-control">
+                    @if (!isStocking(gift)) { <label>Category <input name="category" [(ngModel)]="gift.category" maxlength="100"></label> }
+                    <button class="secondary stocking-toggle" type="button" [attr.aria-pressed]="isStocking(gift)" (click)="toggleStocking(gift)">Stocking</button>
+                  </div>
+                  @if (isStocking(gift)) {
+                    <div class="number-info">
+                      <ng-container *ngTemplateOutlet="stockingBadge" />
+                      <p class="muted">Price included in total value. No gift count or number.</p>
+                    </div>
+                  } @else if (autoNumbered(gift.status) || (gift.status === 'Unspecified' && editingGift?.numbered) || (editingGift?.bundleId && editingGift?.numbered)) {
+                    <div class="number-info">
+                      <strong>Gift number
+                        @if (editingGift; as saved) {
+                          @if (saved.numbered && gift.recipients.length === 1 && gift.recipients[0].recipient === saved.recipient && gift.recipients[0].groupId === active.groupId) {
+                            {{ saved.giftNumber }}
+                          }
+                        }
+                      </strong>
+                      <p class="muted">Assigned by gift order for this recipient.</p>
+                      @if (gift.giftNumber) { <p class="muted">Original label: {{ gift.giftNumber }}</p> }
+                    </div>
+                  } @else {
+                    <label>Manual gift number <input name="number" [(ngModel)]="gift.giftNumber" maxlength="100" placeholder="Automatic when purchased"></label>
+                  }
+                </div>
+                <label>Notes <textarea name="notes" [(ngModel)]="gift.notes" rows="2" maxlength="4000"></textarea></label>
+                <modal-actions>
+                  @if (editingGift; as existing) { <button class="ghost delete extra" type="button" (click)="error = ''; deleting = existing">Delete gift</button> }
+                  <button class="primary" [disabled]="missingRecipient || !gift.name.trim()">{{ busy ? 'Saving…' : 'Save gift' }}</button>
+                </modal-actions>
+              </form>
+            </tracker-modal>
+          }
+          @if (deleting; as gift) {
+            <confirm-modal [title]="'Delete ' + gift.name + '?'" action="Delete gift" [busy]="busy" [error]="error" (confirm)="deleteGift(gift)" (dismiss)="deleting = undefined; error = ''">
+              <p>This cannot be undone. {{ gift.bundleId ? 'Other items in this gift are kept.' : 'The gift history keeps its name.' }}</p>
+            </confirm-modal>
+          }
+          <span class="screen-reader-only" id="gift-order-help">Drop in the center to combine gifts, or at the edges to reorder. Use arrow keys to move, or select two gifts to combine.</span>
+          <span class="screen-reader-only" role="status">{{ orderMessage }}</span>
+          @if (selecting) {
+            <div class="bulk-bar panel" role="group" aria-label="Update selected gifts">
+              @if (error) { <p role="alert" class="message error">{{ error }}</p> }
+              <strong aria-live="polite">{{ selectedGifts.size }} selected</strong>
+              <ng-container *ngTemplateOutlet="sharedFields" />
+              <button class="secondary" [disabled]="busy" (click)="stopSelecting()">Cancel</button>
+              <button class="primary" [disabled]="busy || !selectedGifts.size || !changes.valid" (click)="applyChanges()">Apply</button>
+              @if (combination; as pair) {
+                <button class="secondary combine-selected" [disabled]="busy" (click)="moveGift(pair.gift, pair.target, 'combine')">Combine into one gift</button>
+              }
+            </div>
+          }
+          <div class="recipient-grid" [class.selecting]="selecting">
+          @let sections = giftSections;
+          @let reorderable = canEdit && !selecting && !busy && sections.length > 1;
+          @for (section of sections; track section.id; let i = $index) {
+            <section class="panel recipient" [attr.data-ornament]="section.ornament" [attr.data-recipient-id]="section.id"
+              [class.recipient-moving]="draggedRecipient === section.id" [class.recipient-target]="recipientTarget === section.id"
+              (dragover)="hoverRecipient($event, section.id)" (drop)="dropRecipient($event, i)">
+              <div class="section-heading" [attr.draggable]="!!reorderable"
+                [attr.title]="reorderable ? 'Drag to reorder, or use Recipient order in List options' : null"
+                (dragstart)="startRecipientDrag($event, section.id)" (dragend)="endRecipientDrag()">
+                @if (canEdit && !selecting && sections.length > 1) {
+                  <button class="recipient-handle" #recipientHandle type="button" [attr.draggable]="!!reorderable" [disabled]="busy" [attr.aria-label]="'Reorder ' + section.name + ' in the list'"
+                    title="Drag to move this recipient, or click for list options"
+                    (click)="openListOptions(recipientHandle)"
+                    (keydown)="reorderRecipientKey($event, section.id, i)"
+                    (pointerdown)="startRecipientTouch($event, section.id)" (pointermove)="hoverRecipientTouch($event)"
+                    (pointerup)="endRecipientTouch($event)" (pointercancel)="$event.pointerType !== 'mouse' && endRecipientDrag()">
+                    <svg width="14" height="22" viewBox="0 0 14 22" fill="currentColor" aria-hidden="true">
+                      <circle cx="4" cy="4" r="1.8"/><circle cx="10" cy="4" r="1.8"/>
+                      <circle cx="4" cy="11" r="1.8"/><circle cx="10" cy="11" r="1.8"/>
+                      <circle cx="4" cy="18" r="1.8"/><circle cx="10" cy="18" r="1.8"/>
+                    </svg>
+                  </button>
+                }
+                <gift-ornament [index]="section.ornament"/>
+                <div><h2 tabindex="-1" [id]="'recipient-' + section.id">{{ section.name }}</h2>
+                  <span>{{ giftCount(section.gifts) }} {{ giftCount(section.gifts) === 1 ? 'gift' : 'gifts' }} · {{ totalsVisible ? (total(section.gifts) | currency) : '••••' }}</span>
+                </div>
+                @if (selecting) {
+                  @let count = selectedCount(section.rows);
+                  <label class="section-check">
+                    <input #all type="checkbox" [attr.aria-label]="'Select all gifts for ' + section.name" [disabled]="busy"
+                      [checked]="count === section.rows.length" [indeterminate]="count > 0 && count < section.rows.length"
+                      (change)="toggleSelection(section.rows, all.checked)">
+                  </label>
+                } @else if (canEdit) {
+                  <button class="add-person" [attr.data-focus-key]="'add-' + section.id" [attr.aria-label]="'Add gift for ' + section.name" [disabled]="busy" (click)="editGift(undefined, section.name)">+</button>
+                }
+              </div>
+              <table class="gift-table" [attr.aria-labelledby]="'recipient-' + section.id">
+                <tbody>
+                  @for (row of section.rows; track row.gift.id) {
+                    @let gift = row.gift;
+                    <tr [class.joined]="!!gift.bundleId"
+                        [class.selected]="selectedGifts.has(gift.id)" [attr.data-gift-id]="gift.id" (dragover)="hoverGift($event, gift)" (drop)="dropGift($event, gift)"
+                        [class.gift-dragging]="draggedGift && sameGift(draggedGift, gift)" [class.split-gift]="gift.splitCount > 1"
+                        [class.drop-before]="dropTarget?.id === gift.id && dropTarget?.mode === 'before'"
+                        [class.drop-after]="dropTarget?.id === gift.id && dropTarget?.mode === 'after'"
+                        [class.drop-combine]="dropTarget?.id === gift.id && dropTarget?.mode === 'combine'">
+                      <td><div class="gift-name-cell">
+                        @if (selecting) {
+                          <label class="row-check">
+                            <input #pick type="checkbox" [attr.aria-label]="'Select ' + row.name + ' for ' + section.name"
+                              [checked]="selectedGifts.has(gift.id)" [disabled]="busy" (change)="toggleSelection([row], pick.checked)">
+                          </label>
+                        } @else if (canEdit && section.rows.length > 1) {
+                          <button type="button" class="gift-handle" [attr.draggable]="!busy" [attr.aria-disabled]="busy"
+                            [attr.aria-label]="'Reorder ' + row.name" aria-describedby="gift-order-help"
+                            title="Drop in the center to combine, or at the edges to reorder"
+                            (dragstart)="startGiftDrag($event, gift)" (dragend)="endGiftDrag()" (keydown)="reorderWithKey($event, gift)"
+                            (pointerdown)="startTouchDrag($event, gift)" (pointermove)="hoverTouchGift($event)"
+                            (pointerup)="endTouchDrag($event)" (pointercancel)="cancelTouchDrag($event)"
+                            (lostpointercapture)="cancelTouchDrag($event)">⠿</button>
+                        }
+                        <div class="gift-info">
+                          <div class="gift-title">
+                            <div>
+                              @if (row.items.length > 1) {
+                                <button type="button" class="gift-edit bundle-names" [attr.data-focus-key]="'gift-' + gift.id" [disabled]="busy || selecting"
+                                  [attr.aria-label]="'View combined gift: ' + row.name" [title]="row.name" (click)="openedBundle = row">
+                                  <span>{{ row.items[0].name }}</span><b>+</b><span>{{ row.items[1].name }}</span>
+                                  @if (row.items.length > 2) { <b>+{{ row.items.length - 2 }}</b> }
+                                </button>
+                              } @else {
+                                @if (gift.splitCount > 1) {
+                                  <span class="split-mark" role="img" [attr.aria-label]="'Split across ' + gift.splitCount + ' recipients'" [title]="'Split across ' + gift.splitCount + ' recipients'">⇆</span>
+                                }
+                                @if (canEdit && !selecting) {
+                                  <button type="button" class="gift-edit" [attr.data-focus-key]="'gift-' + gift.id" [disabled]="busy" (click)="editGift(gift)">{{ gift.name }}</button>
+                                } @else { <span>{{ gift.name }}</span> }
+                              }
+                            </div>
+                            <span class="price">{{ row.price === null ? '—' : (row.price | currency) }}{{ row.partial ? '+' : '' }}</span>
+                          </div>
+                          <div class="gift-meta">
+                            @if (gift.giftNumber && (gift.bundleId ? gift.numbered : !row.hasStocking)) {
+                              @if (gift.numbered) {
+                                <span class="gift-number automatic"><span class="screen-reader-only">Gift number </span>{{ gift.giftNumber }}</span>
+                              } @else {
+                                <span class="manual-number">Manual {{ gift.giftNumber }}</span>
+                              }
+                            }
+                            @if (row.hasStocking) { <ng-container *ngTemplateOutlet="stockingBadge" /> }
+                            @if (row.status !== 'Unspecified') { <span class="status" [attr.data-status]="row.status">{{ row.status }}</span> }
+                            @if (row.giver) { <span class="giver" [attr.data-giver]="row.giver.trim().toLowerCase()" [attr.title]="'From ' + row.giver">{{ row.giver }}</span> }
+                            @if (!gift.bundleId && !row.hasStocking && gift.category && gift.category !== row.status) { <span>{{ gift.category }}</span> }
+                          </div>
+                        </div>
+                      </div></td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </section>
+          } @empty {
+            @if (!busy && !draft) { <p class="panel empty">No gifts in this list yet. @if (canEdit) { Choose Add gift to start a recipient’s list. }</p> }
+          }
+          </div>
+        } @else if (!busy) {
+          <section class="panel empty first-list">
+            <gift-ornament [index]="0"/>
+            <h2>Start your {{ year }} gift list</h2>
+            <p>Add a group like Family, then enter a gift for each recipient.</p>
+            <button #startGroup class="primary" [disabled]="busy" (click)="openCreateGroup(startGroup)">＋ Add group</button>
+          </section>
+        }
+      </div>
+    </div>
+  } @else {
+    @for (person of visibleComparison; track person.id) {
+      <section class="panel recipient">
+        <div class="section-heading"><h2>{{ person.recipient }}</h2></div>
+        <div class="comparison">
+          @for (column of person.years; track column.year) {
+            <div>
+              <h3>{{ column.year }}</h3>
+              <p class="muted">{{ giftCount(column.gifts) }} gifts · {{ totalsVisible ? (total(column.gifts) | currency) : '••••' }} recorded · {{ unpriced(column.gifts) }} unpriced</p>
+              @for (row of column.rows; track row.gift.id) {
+                <div class="compare-gift"><span>{{ row.name }} @if (row.hasStocking) { <ng-container *ngTemplateOutlet="stockingBadge" /> }</span><span class="price">{{ row.price === null ? '—' : (row.price | currency) }}{{ row.partial ? '+' : '' }}</span></div>
+              }
+            </div>
+          }
+        </div>
+      </section>
+    } @empty { @if (!busy) { <p class="panel empty">No visible gifts for the selected years.</p> } }
+  }
+  @if (busy) { <p role="status" class="working">Working…</p> }
+}

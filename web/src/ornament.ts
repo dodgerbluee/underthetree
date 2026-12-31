@@ -1,8 +1,8 @@
-import { Component, Input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input } from '@angular/core';
 
 @Component({
+  changeDetection: ChangeDetectionStrategy.Eager,
   selector: 'gift-ornament',
-  standalone: true,
   template: `
     <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">
       @switch (index % 6) {

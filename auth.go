@@ -9,12 +9,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -27,48 +26,13 @@ const sessionCookie = "gift_session"
 const loginCookie = "gift_oidc"
 
 var errLoginSettingsChanged = errors.New("sign-in settings changed")
+var errAccountDisabled = errors.New("account is disabled")
 var errIdentityInUse = errors.New("SSO identity belongs to another account")
 
 type authConfig struct {
 	origin   string
 	secure   bool
 	attempts loginLimiter
-}
-
-type loginLimiter struct {
-	sync.Mutex
-	buckets map[string]attemptBucket
-}
-type attemptBucket struct {
-	count   int
-	expires time.Time
-}
-
-func (l *loginLimiter) allow(ip string) bool {
-	l.Lock()
-	defer l.Unlock()
-	now := time.Now()
-	if l.buckets == nil {
-		l.buckets = make(map[string]attemptBucket)
-	}
-	for key, entry := range l.buckets {
-		if now.After(entry.expires) {
-			delete(l.buckets, key)
-		}
-	}
-	entry, exists := l.buckets[ip]
-	if !exists {
-		if len(l.buckets) >= 4096 {
-			return false
-		}
-		entry.expires = now.Add(time.Minute)
-	}
-	if entry.count >= 12 {
-		return false
-	}
-	entry.count++
-	l.buckets[ip] = entry
-	return true
 }
 
 func (a *app) configureAuth(ctx context.Context) error {
@@ -84,9 +48,11 @@ func (a *app) configureAuth(ctx context.Context) error {
 	if err := a.migrateLegacyAuth(ctx); err != nil {
 		return err
 	}
-	_, err = a.db.ExecContext(ctx, `INSERT INTO instance_admin(id,user_id)
-  SELECT 1,id FROM users WHERE NOT EXISTS(SELECT 1 FROM instance_admin) ORDER BY id LIMIT 1
-  ON CONFLICT(id) DO NOTHING`)
+	if err := a.sealStoredSecret(ctx); err != nil {
+		return err
+	}
+	_, err = a.db.ExecContext(ctx, `UPDATE users SET instance_admin=1
+  WHERE id=(SELECT min(id) FROM users) AND NOT EXISTS(SELECT 1 FROM users WHERE instance_admin)`)
 	return err
 }
 
@@ -170,6 +136,24 @@ type account struct {
 	Admin       bool   `json:"admin"`
 	HasPassword bool   `json:"hasPassword"`
 	HasOIDC     bool   `json:"hasOidc"`
+	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+	HasAvatar   bool   `json:"hasAvatar"`
+	Disabled    bool   `json:"disabled"`
+	Created     *int64 `json:"created"`
+	LastLogin   *int64 `json:"lastLogin"`
+	// SessionExpires is set only for the account making the request.
+	SessionExpires int64 `json:"-"`
+}
+
+const accountColumns = `users.id, username, instance_admin, password IS NOT NULL,
+  EXISTS(SELECT 1 FROM identities WHERE user_id=users.id), display_name, email,
+  EXISTS(SELECT 1 FROM account_preferences WHERE user_id=users.id AND avatar IS NOT NULL),
+  disabled, created, last_login`
+
+func (user *account) fields() []any {
+	return []any{&user.ID, &user.Username, &user.Admin, &user.HasPassword, &user.HasOIDC, &user.DisplayName,
+		&user.Email, &user.HasAvatar, &user.Disabled, &user.Created, &user.LastLogin}
 }
 
 func (a *app) currentUser(r *http.Request) (account, error) {
@@ -178,8 +162,8 @@ func (a *app) currentUser(r *http.Request) (account, error) {
 	if err != nil {
 		return user, sql.ErrNoRows
 	}
-	err = a.db.QueryRowContext(r.Context(), `SELECT users.id, username, EXISTS(SELECT 1 FROM instance_admin WHERE user_id=users.id), users.password IS NOT NULL, EXISTS(SELECT 1 FROM identities WHERE user_id=users.id) FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?`,
-		tokenHash(cookie.Value), time.Now().Unix()).Scan(&user.ID, &user.Username, &user.Admin, &user.HasPassword, &user.HasOIDC)
+	err = a.db.QueryRowContext(r.Context(), `SELECT `+accountColumns+`, expires FROM sessions JOIN users ON users.id=sessions.user_id
+  WHERE token=? AND expires>? AND NOT disabled`, tokenHash(cookie.Value), time.Now().Unix()).Scan(append(user.fields(), &user.SessionExpires)...)
 	return user, err
 }
 
@@ -210,6 +194,13 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 	if err := checkLoginRevision(tx, revision); err != nil {
 		return err
 	}
+	var disabled bool
+	if err := tx.QueryRow(`SELECT disabled FROM users WHERE id=?`, id).Scan(&disabled); err != nil {
+		return err
+	}
+	if disabled {
+		return errAccountDisabled
+	}
 	oldToken := ""
 	if old, err := r.Cookie(sessionCookie); err == nil {
 		oldToken = tokenHash(old.Value)
@@ -222,7 +213,7 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 	if _, err := tx.Exec(`INSERT INTO sessions VALUES (?,?,?)`, tokenHash(token), id, now.Add(age).Unix()); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO instance_admin(id,user_id) VALUES (1,?) ON CONFLICT(id) DO NOTHING`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET last_login=?, instance_admin=instance_admin OR NOT EXISTS(SELECT 1 FROM users WHERE instance_admin) WHERE id=?`, now.Unix(), id); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -254,7 +245,8 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 				return
 			}
 		}
-		reply(w, 200, map[string]any{"user": active, "password": s.Password, "oidc": s.Enabled, "providerName": s.Name, "setup": setup})
+		reply(w, 200, map[string]any{"user": active, "expiresAt": user.SessionExpires, "oidc": s.Enabled,
+			"providerName": s.Name, "setup": setup, "version": version, "sourceUrl": sourceURL})
 	})
 	mux.HandleFunc("POST /api/auth/login", a.loginPassword)
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -278,10 +270,6 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if !s.Password {
-		problem(w, 404, "Password sign-in is disabled")
-		return
-	}
 	var input struct{ Username, Password string }
 	if !decode(w, r, &input) {
 		return
@@ -290,7 +278,8 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 		problem(w, 401, "Incorrect username or password")
 		return
 	}
-	if !a.allowPasswordAttempt(r) {
+	if !a.allowPasswordAttempt(r, input.Username) {
+		slog.Warn("Sign-in blocked after too many attempts", "address", clientAddress(r))
 		problem(w, 429, "Too many attempts. Try again in a minute.")
 		return
 	}
@@ -302,11 +291,16 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validPassword(input.Password, hash.String) || err != nil {
+		// Not the username: people sometimes type their password there.
+		slog.Warn("Sign-in failed", "address", clientAddress(r))
 		problem(w, 401, "Incorrect username or password")
 		return
 	}
 	if err := a.newSession(w, r, id, s.Revision); errors.Is(err, errLoginSettingsChanged) {
 		problem(w, 409, "Sign-in settings changed. Reload and try again.")
+		return
+	} else if errors.Is(err, errAccountDisabled) {
+		problem(w, 403, "This account is disabled. Ask an administrator.")
 		return
 	} else if err != nil {
 		serverError(w, err)
@@ -322,23 +316,16 @@ func (a *app) startOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.Enabled {
-		problem(w, 404, "authentik sign-in is disabled")
+		problem(w, 404, "Single sign-on is turned off")
 		return
 	}
 	destination, err := a.oidcDestination(w, r, s, "")
 	if err != nil {
-		problem(w, 502, "Could not start OIDC sign-in. Check the provider settings.")
+		slog.Error("Could not reach the single sign-on provider", "error", err)
+		problem(w, 502, "Could not start single sign-on. Check the provider settings.")
 		return
 	}
 	http.Redirect(w, r, destination, http.StatusFound)
-}
-
-func (a *app) allowPasswordAttempt(r *http.Request) bool {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
-	return a.auth.attempts.allow(ip)
 }
 
 func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
@@ -347,7 +334,7 @@ func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if !s.Password || !s.Enabled {
+	if !s.Enabled {
 		problem(w, 404, "Account linking is disabled")
 		return
 	}
@@ -368,7 +355,7 @@ func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "Incorrect app password")
 		return
 	}
-	if !a.allowPasswordAttempt(r) {
+	if !a.allowPasswordAttempt(r, user.Username) {
 		problem(w, 429, "Too many attempts. Try again in a minute.")
 		return
 	}
@@ -384,7 +371,8 @@ func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
 	cookie, _ := r.Cookie(sessionCookie)
 	destination, err := a.oidcDestination(w, r, s, tokenHash(cookie.Value))
 	if err != nil {
-		problem(w, 502, "Could not start OIDC sign-in. Check the provider settings.")
+		slog.Error("Could not reach the single sign-on provider", "error", err)
+		problem(w, 502, "Could not start single sign-on. Check the provider settings.")
 		return
 	}
 	reply(w, 200, map[string]string{"url": destination})
@@ -396,7 +384,7 @@ func (a *app) unlinkOwnSSO(w http.ResponseWriter, r *http.Request, user account)
 		return
 	}
 	if user.HasPassword {
-		if _, ok := a.confirmAccountPassword(w, r, user.ID, input.Password); !ok {
+		if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
 			return
 		}
 	}
@@ -406,8 +394,7 @@ func (a *app) unlinkOwnSSO(w http.ResponseWriter, r *http.Request, user account)
 // unlinkSSO removes a user's SSO identities, provided they can still sign in with a password.
 func (a *app) unlinkSSO(w http.ResponseWriter, r *http.Request, userID int64) {
 	res, err := a.db.ExecContext(r.Context(), `DELETE FROM identities WHERE user_id=?
-  AND EXISTS(SELECT 1 FROM users WHERE id=? AND password IS NOT NULL)
-  AND COALESCE((SELECT password_enabled FROM login_settings WHERE id=1),1)`, userID, userID)
+  AND EXISTS(SELECT 1 FROM users WHERE id=? AND password IS NOT NULL)`, userID, userID)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -466,11 +453,15 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.Enabled {
-		problem(w, 404, "authentik sign-in is disabled")
+		problem(w, 404, "Single sign-on is turned off")
 		return
 	}
 	failure := "/?signin=failed"
-	redirectError := func() { http.Redirect(w, r, failure, http.StatusSeeOther) }
+	reason := "the reply did not match the request"
+	redirectError := func() {
+		slog.Warn("Single sign-on failed", "reason", reason)
+		http.Redirect(w, r, failure, http.StatusSeeOther)
+	}
 	cookie, err := r.Cookie(loginCookie)
 	a.cookie(w, loginCookie, "", -1)
 	if err != nil {
@@ -485,7 +476,7 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	var linkUser account
 	if parts[3] != "" {
-		failure = "/?link=failed"
+		failure = "/settings/account?link=failed"
 		session, err := r.Cookie(sessionCookie)
 		if err != nil || subtle.ConstantTimeCompare([]byte(parts[3]), []byte(tokenHash(session.Value))) != 1 {
 			redirectError()
@@ -501,12 +492,18 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	provider, err := discoverProvider(ctx, s.Issuer)
 	if err != nil {
+		reason = err.Error()
 		redirectError()
 		return
 	}
 	config := a.oauthConfig(s, provider)
 	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(parts[2]))
 	if err != nil {
+		reason = "the provider refused the sign-in code"
+		var refused *oauth2.RetrieveError
+		if errors.As(err, &refused) && refused.ErrorCode != "" {
+			reason += ": " + refused.ErrorCode
+		}
 		redirectError()
 		return
 	}
@@ -526,7 +523,7 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	if linkUser.ID != 0 {
 		err := a.linkIdentity(ctx, s.Revision, parts[3], linkUser.ID, identity.Issuer, identity.Subject)
 		if errors.Is(err, errIdentityInUse) {
-			failure = "/?link=used"
+			failure = "/settings/account?link=used"
 			redirectError()
 			return
 		}
@@ -538,11 +535,12 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			serverError(w, err)
 			return
 		}
-		http.Redirect(w, r, "/?link=ok", http.StatusSeeOther)
+		http.Redirect(w, r, "/settings/account?link=ok", http.StatusSeeOther)
 		return
 	}
 	id, err := a.oidcAccount(ctx, s, identity.Issuer, identity.Subject, profile.Username)
 	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errLoginSettingsChanged) {
+		reason = "no account here is linked to this sign-in, and new ones cannot be created"
 		redirectError()
 		return
 	}
@@ -551,6 +549,10 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.newSession(w, r, id, s.Revision); errors.Is(err, errLoginSettingsChanged) {
+		redirectError()
+		return
+	} else if errors.Is(err, errAccountDisabled) {
+		failure, reason = "/?signin=disabled", "the account is disabled"
 		redirectError()
 		return
 	} else if err != nil {
@@ -630,7 +632,7 @@ func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject,
 	}
 	username := preferred
 	for {
-		result, err := tx.Exec(`INSERT INTO users(username) VALUES (?) ON CONFLICT(username) DO NOTHING`, username)
+		result, err := tx.Exec(`INSERT INTO users(username,created) VALUES (?,unixepoch()) ON CONFLICT(username) DO NOTHING`, username)
 		if err != nil {
 			return 0, err
 		}

@@ -33,7 +33,7 @@ func testApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return &app{db: db, auth: authConfig{origin: "https://gifts.test", secure: true}}
+	return &app{db: db, auth: authConfig{origin: "https://gifts.test", secure: true}, key: make([]byte, 32), logs: &logBuffer{}}
 }
 
 func request(t *testing.T, h http.Handler, method, path, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
@@ -184,7 +184,7 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	request(t, h, "GET", "/api/admin/login", "", bob, 403)
 	request(t, h, "PUT", "/api/admin/login", "{}", bob, 403)
 	request(t, h, "POST", "/api/admin/login/test", `{"issuer":"`+issuer+`"}`, local, 204)
-	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"password":true,"enabled":true,"autoRegister":true,"name":"Family SSO",
+	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"enabled":true,"autoRegister":true,"name":"Family SSO",
   "issuer":"`+issuer+`","clientId":"test-client","clientSecret":"test-secret"}`, local, 204)
 	configured := request(t, h, "GET", "/api/admin/login", "", local, 200)
 	if strings.Contains(configured.Body.String(), "test-secret") || !strings.Contains(configured.Body.String(), `"hasSecret":true`) {
@@ -232,10 +232,10 @@ func TestOIDCSignInAndLink(t *testing.T) {
 		}
 		return out.Header().Get("Location")
 	}
-	if got := callback(link, destination.URL, nil); got != "/?link=failed" {
+	if got := callback(link, destination.URL, nil); got != "/settings/account?link=failed" {
 		t.Fatalf("unbound link: %s", got)
 	}
-	if got := callback(link, destination.URL, local); got != "/?link=ok" {
+	if got := callback(link, destination.URL, local); got != "/settings/account?link=ok" {
 		t.Fatalf("link: %s", got)
 	}
 	start := request(t, h, "GET", "/api/auth/oidc", "", nil, 302)
@@ -262,18 +262,23 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	relink("/?link=used")
+	relink("/settings/account?link=used")
 	request(t, h, "DELETE", fmt.Sprintf("/api/admin/users/%d", duplicate), `{"username":"duplicate"}`, local, 204)
-	relink("/?link=ok")
+	relink("/settings/account?link=ok")
 	start = request(t, h, "GET", "/api/auth/oidc", "", nil, 302)
 	if got := callback(start, start.Header().Get("Location"), nil); got != "/" {
 		t.Fatalf("OIDC sign-in after relinking: %s", got)
 	}
-	request(t, h, "PUT", "/api/admin/login", `{"revision":1,"password":false,"enabled":true,"autoRegister":false,"name":"Family SSO",
+	request(t, h, "PUT", "/api/admin/login", `{"revision":1,"enabled":true,"autoRegister":false,"name":"Family SSO",
   "issuer":"`+issuer+`","clientId":"test-client"}`, local, 204)
-	request(t, h, "POST", "/api/auth/login", `{"username":"alice","password":"test password 123"}`, nil, 404)
+	// Passwords keep working whatever happens to single sign-on.
+	request(t, h, "POST", "/api/auth/login", `{"username":"alice","password":"1234567890"}`, nil, 204)
+	var stored string
+	if err := a.db.QueryRow(`SELECT client_secret FROM login_settings`).Scan(&stored); err != nil || !strings.HasPrefix(stored, sealedPrefix) {
+		t.Fatalf("client secret is not encrypted: %v", err)
+	}
 	saved, err := a.settings(context.Background())
-	if err != nil || saved.Password || saved.AutoRegister || saved.Secret != "test-secret" {
+	if err != nil || saved.AutoRegister || saved.Secret != "test-secret" {
 		t.Fatalf("incorrect persisted settings: %v", err)
 	}
 	start = request(t, h, "GET", "/api/auth/oidc", "", nil, 302)
@@ -299,7 +304,7 @@ func TestExistingInstallKeepsFirstAccountAsAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	var owner string
-	if err := a.db.QueryRow(`SELECT username FROM instance_admin JOIN users ON users.id=instance_admin.user_id`).Scan(&owner); err != nil || owner != "owner" {
+	if err := a.db.QueryRow(`SELECT username FROM users WHERE instance_admin`).Scan(&owner); err != nil || owner != "owner" {
 		t.Fatalf("unexpected upgraded administrator %q: %v", owner, err)
 	}
 	t.Setenv("OIDC_CLIENT_SECRET", "different-secret")
@@ -307,7 +312,7 @@ func TestExistingInstallKeepsFirstAccountAsAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings, err := a.settings(context.Background())
-	if err != nil || settings.Secret != "legacy-secret" || !settings.Enabled || !settings.Password {
+	if err != nil || settings.Secret != "legacy-secret" || !settings.Enabled {
 		t.Fatalf("existing settings were not preserved: %v", err)
 	}
 }
@@ -436,7 +441,7 @@ func TestGiftPlacementSplitsDuplicatesAndMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`INSERT INTO users VALUES (1,'alice',?),(2,'bob',?);
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES (1,'alice',?),(2,'bob',?);
 		INSERT INTO groups(id,owner,name) VALUES(1,1,'Kids'),(2,1,'Family'),(3,2,'Other');
 		INSERT INTO lists(id,owner,group_id,year) VALUES(1,1,1,2026);
 		INSERT INTO shares VALUES (1,2,'editor');`, hash, hash); err != nil {
@@ -487,7 +492,7 @@ func TestUnlinkSSO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`INSERT INTO users VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
 		INSERT INTO identities VALUES('https://id.example.test','one',1),('https://id.example.test','two',2),('https://id.example.test','three',3);`, hash, hash); err != nil {
 		t.Fatal(err)
 	}
@@ -508,15 +513,6 @@ func TestUnlinkSSO(t *testing.T) {
 	request(t, h, "DELETE", own, `{"password":"wrong"}`, member, 400)
 	request(t, h, "DELETE", "/api/admin/users/1/sso", "", member, 403)
 	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 409)
-	if _, err := a.db.Exec(`INSERT INTO login_settings(id,password_enabled,oidc_enabled) VALUES(1,0,1)`); err != nil {
-		t.Fatal(err)
-	}
-	request(t, h, "DELETE", own, password, member, 409)
-	request(t, h, "DELETE", "/api/admin/users/2/sso", "", owner, 409)
-	linked("1,2,3")
-	if _, err := a.db.Exec(`UPDATE login_settings SET password_enabled=1`); err != nil {
-		t.Fatal(err)
-	}
 	request(t, h, "DELETE", own, password, member, 204)
 	linked("1,3")
 	session := request(t, h, "GET", "/api/auth/session", "", member, 200)
@@ -534,7 +530,7 @@ func TestAdminResetsPasswords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`INSERT INTO users VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
 		INSERT INTO identities VALUES('https://id.example.test','three',3);`, hash, hash); err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +574,7 @@ func TestDeletingAdminUserEndsAccessAndBlocksSSORegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`INSERT INTO users VALUES(1,'owner',?),(2,'example-member',?),(3,'gift-owner',?);
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES(1,'owner',?),(2,'example-member',?),(3,'gift-owner',?);
 		INSERT INTO identities VALUES('https://id.example.test','subject-2',2);
 		INSERT INTO groups(owner,name) VALUES(3,'Family');`, hash, hash, hash); err != nil {
 		t.Fatal(err)

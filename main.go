@@ -3,34 +3,38 @@ package main
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-//go:embed schema.sql
-var schema string
+// Set by the image build.
+var version, sourceURL = "dev", "https://github.com/dodgerbluee/underthetree"
 
 type app struct {
 	db   *sql.DB
 	auth authConfig
+	key  []byte
+	logs *logBuffer
 }
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$`)
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("Stopped", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -42,12 +46,14 @@ func env(key, fallback string) string {
 }
 
 func run() error {
+	logs := &logBuffer{}
+	slog.SetDefault(slog.New(&logHandler{Handler: slog.NewTextHandler(os.Stdout, nil), buffer: logs}))
 	db, err := openDatabase(databasePath())
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	a := &app{db: db}
+	a := &app{db: db, logs: logs}
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {
@@ -72,14 +78,11 @@ func run() error {
 				return err
 			}
 			defer tx.Rollback()
-			if _, err := tx.Exec(`INSERT INTO users (username,password) VALUES (?,?) ON CONFLICT(username) DO UPDATE SET password=excluded.password`, args[1], hash); err != nil {
+			if _, err := tx.Exec(`INSERT INTO users (username,password,created) VALUES (?,?,unixepoch())
+    ON CONFLICT(username) DO UPDATE SET password=excluded.password,disabled=0`, args[1], hash); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)`, args[1]); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`UPDATE login_settings SET password_enabled=1,revision=revision+1
-    WHERE id=1 AND password_enabled=0 AND EXISTS(SELECT 1 FROM instance_admin JOIN users ON users.id=instance_admin.user_id WHERE username=?)`, args[1]); err != nil {
 				return err
 			}
 			return tx.Commit()
@@ -88,6 +91,9 @@ func run() error {
 		default:
 			return errors.New("unknown command")
 		}
+	}
+	if a.key, err = loadKey(filepath.Join(filepath.Dir(databasePath()), "secret.key")); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -103,8 +109,19 @@ func run() error {
 		Handler:           a.handler(root),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	log.Printf("Under the Tree listening on %s", server.Addr)
-	return server.ListenAndServe()
+	stop, release := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer release()
+	failed := make(chan error, 1)
+	go func() { failed <- server.ListenAndServe() }()
+	slog.Info("Listening", "address", server.Addr, "version", version)
+	select {
+	case err := <-failed:
+		return err
+	case <-stop.Done():
+	}
+	finish, cancelFinish := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancelFinish()
+	return server.Shutdown(finish)
 }
 
 func (a *app) handler(root string) http.Handler {
@@ -113,15 +130,12 @@ func (a *app) handler(root string) http.Handler {
 	a.registerAdmin(mux)
 	a.registerAPI(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { problem(w, 404, "Endpoint not found") })
-	mux.Handle("/", http.FileServer(http.Dir(root)))
+	mux.HandleFunc("GET /healthz", a.health)
+	mux.Handle("/", webFiles(root))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
-		// Revalidate the entry point so upgrades load the current hashed assets.
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("Origin") != a.auth.origin {
@@ -146,7 +160,7 @@ func problem(w http.ResponseWriter, status int, message string) {
 }
 
 func serverError(w http.ResponseWriter, err error) {
-	log.Print(err)
+	slog.Error("Request failed", "error", err)
 	problem(w, 500, "Something went wrong")
 }
 

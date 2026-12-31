@@ -7,46 +7,19 @@ import (
 	"image/jpeg"
 	"io"
 	"net/http"
+	"net/mail"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
-type accountPreferences struct {
-	Theme     *string `json:"theme"`
-	HasAvatar bool    `json:"hasAvatar"`
-}
-
-func (a *app) accountPreferences(w http.ResponseWriter, r *http.Request, user account) {
-	var settings accountPreferences
-	err := a.db.QueryRowContext(r.Context(), `SELECT theme, avatar IS NOT NULL FROM account_preferences WHERE user_id=?`, user.ID).Scan(&settings.Theme, &settings.HasAvatar)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		serverError(w, err)
-		return
-	}
-	reply(w, 200, settings)
-}
-
-func (a *app) updateTheme(w http.ResponseWriter, r *http.Request, user account) {
-	var input struct{ Theme string }
-	if !decode(w, r, &input) {
-		return
-	}
-	switch input.Theme {
-	case "system", "light", "dark":
-	default:
-		problem(w, 400, "Choose System, Light, or Dark.")
-		return
-	}
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO account_preferences(user_id,theme) VALUES(?,?)
- ON CONFLICT(user_id) DO UPDATE SET theme=excluded.theme`, user.ID, input.Theme); err != nil {
-		serverError(w, err)
-		return
-	}
-	w.WriteHeader(204)
-}
-
 func (a *app) accountAvatar(w http.ResponseWriter, r *http.Request, user account) {
+	a.sendAvatar(w, r, user.ID)
+}
+
+func (a *app) sendAvatar(w http.ResponseWriter, r *http.Request, userID int64) {
 	var avatar []byte
-	err := a.db.QueryRowContext(r.Context(), `SELECT avatar FROM account_preferences WHERE user_id=? AND avatar IS NOT NULL`, user.ID).Scan(&avatar)
+	err := a.db.QueryRowContext(r.Context(), `SELECT avatar FROM account_preferences WHERE user_id=? AND avatar IS NOT NULL`, userID).Scan(&avatar)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -92,25 +65,51 @@ func (a *app) updateAvatar(w http.ResponseWriter, r *http.Request, user account)
 	w.WriteHeader(204)
 }
 
-func (a *app) updateUsername(w http.ResponseWriter, r *http.Request, user account) {
-	var input struct{ Username, Password string }
+// profileInput is what a person, or an administrator for them, can change about an account.
+type profileInput struct {
+	DisplayName string
+	Username    string
+	Email       string
+}
+
+func (p *profileInput) check() string {
+	p.DisplayName, p.Username, p.Email = strings.TrimSpace(p.DisplayName), strings.TrimSpace(p.Username), strings.TrimSpace(p.Email)
+	if !usernamePattern.MatchString(p.Username) {
+		return "Use up to 40 letters, numbers, dots, dashes or underscores for the username, starting with a letter or number."
+	}
+	if utf8.RuneCountInString(p.DisplayName) > 80 || strings.ContainsFunc(p.DisplayName, unicode.IsControl) {
+		return "Use a name of up to 80 characters."
+	}
+	if p.Email != "" {
+		parsed, err := mail.ParseAddress(p.Email)
+		if err != nil || parsed.Address != p.Email || len(p.Email) > 254 {
+			return "Enter a valid email address, or leave it blank."
+		}
+	}
+	return ""
+}
+
+func (a *app) updateProfile(w http.ResponseWriter, r *http.Request, user account) {
+	var input struct {
+		profileInput
+		Password string
+	}
 	if !decode(w, r, &input) {
 		return
 	}
-	input.Username = strings.TrimSpace(input.Username)
-	if !usernamePattern.MatchString(input.Username) {
-		problem(w, 400, "Enter a valid username.")
+	if message := input.check(); message != "" {
+		problem(w, 400, message)
 		return
 	}
-	if user.HasPassword {
-		if _, ok := a.confirmAccountPassword(w, r, user.ID, input.Password); !ok {
+	if user.HasPassword && (input.Username != user.Username || input.Email != user.Email) {
+		if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
 			return
 		}
 	}
 	var changed int64
-	err := a.db.QueryRowContext(r.Context(), `UPDATE users SET username=? WHERE id=?
+	err := a.db.QueryRowContext(r.Context(), `UPDATE users SET username=?, display_name=?, email=? WHERE id=?
  AND NOT EXISTS (SELECT 1 FROM users WHERE username=? AND id<>?) RETURNING id`,
-		input.Username, user.ID, input.Username, user.ID).Scan(&changed)
+		input.Username, input.DisplayName, input.Email, user.ID, input.Username, user.ID).Scan(&changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(w, 409, "That username is already in use.")
 		return
@@ -122,17 +121,17 @@ func (a *app) updateUsername(w http.ResponseWriter, r *http.Request, user accoun
 	w.WriteHeader(204)
 }
 
-func (a *app) confirmAccountPassword(w http.ResponseWriter, r *http.Request, userID int64, password string) (string, bool) {
+func (a *app) confirmAccountPassword(w http.ResponseWriter, r *http.Request, user account, password string) (string, bool) {
 	if len(password) > 256 {
 		problem(w, 400, "Incorrect current password.")
 		return "", false
 	}
-	if !a.allowPasswordAttempt(r) {
+	if !a.allowPasswordAttempt(r, user.Username) {
 		problem(w, 429, "Too many attempts. Try again in a minute.")
 		return "", false
 	}
 	var stored sql.NullString
-	if err := a.db.QueryRowContext(r.Context(), `SELECT password FROM users WHERE id=?`, userID).Scan(&stored); err != nil {
+	if err := a.db.QueryRowContext(r.Context(), `SELECT password FROM users WHERE id=?`, user.ID).Scan(&stored); err != nil {
 		serverError(w, err)
 		return "", false
 	}
@@ -152,7 +151,7 @@ func (a *app) updatePassword(w http.ResponseWriter, r *http.Request, user accoun
 		problem(w, 400, "Use at least 10 characters and at most 256 bytes.")
 		return
 	}
-	previous, ok := a.confirmAccountPassword(w, r, user.ID, input.Current)
+	previous, ok := a.confirmAccountPassword(w, r, user, input.Current)
 	if !ok {
 		return
 	}
@@ -177,14 +176,15 @@ func (a *app) updatePassword(w http.ResponseWriter, r *http.Request, user accoun
 		serverError(w, err)
 		return
 	}
-	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=?`, user.ID); err != nil {
-		serverError(w, err)
-		return
+	finish(w, tx, endOtherSessions(tx, r, user.ID))
+}
+
+// endOtherSessions signs a user out everywhere except the browser making this request.
+func endOtherSessions(tx *sql.Tx, r *http.Request, userID int64) error {
+	current := ""
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		current = tokenHash(cookie.Value)
 	}
-	if err := tx.Commit(); err != nil {
-		serverError(w, err)
-		return
-	}
-	a.cookie(w, sessionCookie, "", -1)
-	w.WriteHeader(204)
+	_, err := tx.Exec(`DELETE FROM sessions WHERE user_id=? AND token<>?`, userID, current)
+	return err
 }

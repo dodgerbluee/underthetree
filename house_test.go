@@ -1,0 +1,255 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The tables as version 0.x created them, for upgrade tests.
+func oldDatabase(t *testing.T, rows string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "christmas.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(schema + rows); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestUpgradeKeepsDataAndBacksUp(t *testing.T) {
+	path := oldDatabase(t, `
+		INSERT INTO users(id,username,password) VALUES (1,'first','hash-1'),(2,'boss','hash-2');
+		INSERT INTO instance_admin(id,user_id) VALUES (1,2);
+		INSERT INTO login_settings(id,password_enabled,oidc_enabled,issuer,client_id,client_secret) VALUES (1,0,1,'https://id.example.com','client','plain-secret');
+		INSERT INTO account_preferences(user_id,theme,avatar) VALUES (2,'dark',x'01');
+		INSERT INTO groups VALUES (1,2,'Family'); INSERT INTO lists VALUES (1,2,1,2026);
+		INSERT INTO recipients VALUES (1,2,'Sam'); INSERT INTO gifts(id,list_id,owner,recipient_id,name,status) VALUES (1,1,2,1,'Book','Wrapped');`)
+	db, err := openDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &app{db: db, key: make([]byte, 32), logs: &logBuffer{}}
+	if err := a.configureAuth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var admins, name, password, gift string
+	if err := db.QueryRow(`SELECT (SELECT group_concat(username) FROM users WHERE instance_admin), username, password,
+		(SELECT name FROM gifts) FROM users WHERE id=1`).Scan(&admins, &name, &password, &gift); err != nil {
+		t.Fatal(err)
+	}
+	if admins != "boss" || name != "first" || password != "hash-1" || gift != "Book" {
+		t.Fatalf("after upgrade: %q %q %q %q", admins, name, password, gift)
+	}
+	s, err := a.settings(context.Background())
+	if err != nil || s.Secret != "plain-secret" || !s.Enabled {
+		t.Fatalf("sign-in settings were not kept: %v", err)
+	}
+	var stored string
+	if err := db.QueryRow(`SELECT client_secret FROM login_settings`).Scan(&stored); err != nil || strings.Contains(stored, "plain-secret") {
+		t.Fatal("the client secret is still readable in the database")
+	}
+
+	copies, _ := filepath.Glob(path + ".before-v*")
+	if len(copies) != 1 {
+		t.Fatalf("backups: %v", copies)
+	}
+	info, err := os.Stat(copies[0])
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("backup permissions: %v %v", info.Mode(), err)
+	}
+	old, err := sql.Open("sqlite", copies[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if err := old.QueryRow(`SELECT theme FROM account_preferences JOIN instance_admin USING(user_id)`).Scan(&name); err != nil || name != "dark" {
+		t.Fatalf("backup is not the old database: %q %v", name, err)
+	}
+
+	// Opening it again changes nothing and makes no new copy.
+	db.Close()
+	again, err := openDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Close()
+	if copies, _ := filepath.Glob(path + ".before-v*"); len(copies) != 1 {
+		t.Fatalf("backups after a second start: %v", copies)
+	}
+}
+
+func TestSecretKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.key")
+	key, err := loadKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := loadKey(path)
+	if err != nil || string(again) != string(key) {
+		t.Fatalf("key changed between starts: %v", err)
+	}
+	a := &app{key: key}
+	sealed, err := a.seal("hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := a.unseal(sealed); err != nil || plain != "hunter2" {
+		t.Fatalf("got %q, %v", plain, err)
+	}
+	other := &app{key: make([]byte, 32)}
+	if _, err := other.unseal(sealed); err == nil {
+		t.Fatal("another key opened the secret")
+	}
+	if err := os.WriteFile(path, []byte("short"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadKey(path); err == nil {
+		t.Fatal("a damaged key was accepted")
+	}
+}
+
+func TestClientAddress(t *testing.T) {
+	for _, test := range []struct{ peer, forwarded, want string }{
+		{"203.0.113.5:1", "", "203.0.113.5"},
+		{"203.0.113.5:1", "198.51.100.1", "203.0.113.5"}, // not a proxy of ours
+		{"172.18.0.2:1", "198.51.100.1", "198.51.100.1"},
+		{"172.18.0.2:1", "1.1.1.1, 198.51.100.1", "198.51.100.1"}, // the left is whatever the caller sent
+		{"172.18.0.2:1", "198.51.100.1, 172.18.0.9", "198.51.100.1"},
+		{"172.18.0.2:1", "192.168.1.20", "192.168.1.20"},
+		{"172.18.0.2:1", "1.1.1.1, 192.168.1.20", "1.1.1.1"},
+		{"172.18.0.2:1", "nonsense", "172.18.0.2"},
+		{"[::ffff:172.18.0.2]:1", "2001:db8:1:2:3::4", "2001:db8:1:2::/64"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = test.peer
+		if test.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", test.forwarded)
+		}
+		if got := clientAddress(r); got != test.want {
+			t.Errorf("%s via %q: got %s, want %s", test.peer, test.forwarded, got, test.want)
+		}
+	}
+}
+
+func TestSignInLimits(t *testing.T) {
+	a := testApp(t)
+	h := a.handler(t.TempDir())
+	try := func(address, username string) int {
+		r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"`+username+`","password":"wrong"}`))
+		r.Header.Set("Origin", "https://gifts.test")
+		r.RemoteAddr = "172.18.0.2:1"
+		r.Header.Set("X-Forwarded-For", address)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for range attemptsPerAddress {
+		if got := try("198.51.100.1", "alex"); got != 401 {
+			t.Fatalf("got %d", got)
+		}
+	}
+	if got := try("198.51.100.1", "sam"); got != 429 {
+		t.Fatalf("one address was not limited: %d", got)
+	}
+	if got := try("198.51.100.2", "sam"); got != 401 {
+		t.Fatalf("one person's mistakes blocked another: %d", got)
+	}
+	for i := attemptsPerAddress; i < attemptsPerAccount; i++ {
+		a.auth.attempts.allow("account alex", attemptsPerAccount)
+	}
+	if got := try("198.51.100.3", "ALEX"); got != 429 {
+		t.Fatalf("one account was not limited across addresses: %d", got)
+	}
+}
+
+func TestManagingUsers(t *testing.T) {
+	a := testApp(t)
+	hash, err := passwordHash("managing-users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password,instance_admin) VALUES (1,'owner',?,1),(2,'alex',?,0)`, hash, hash); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	login := func(name string, status int) *httptest.ResponseRecorder {
+		return request(t, h, "POST", "/api/auth/login", `{"username":"`+name+`","password":"managing-users"}`, nil, status)
+	}
+	owner, alex := sessionFrom(t, login("owner", 204)), sessionFrom(t, login("alex", 204))
+	const route = "/api/admin/users/"
+	request(t, h, "PUT", route+"2", `{"username":"alex","admin":true}`, alex, 403)
+	request(t, h, "GET", "/api/admin/logs", "", alex, 403)
+	request(t, h, "PUT", route+"1", `{"username":"owner","admin":false}`, owner, 403)
+	request(t, h, "PUT", route+"1", `{"username":"owner","admin":true,"disabled":true}`, owner, 403)
+	request(t, h, "PUT", route+"2", `{"username":"OWNER"}`, owner, 409)
+	request(t, h, "PUT", route+"2", `{"username":"alex","email":"not an address"}`, owner, 400)
+	request(t, h, "PUT", route+"9", `{"username":"nobody"}`, owner, 404)
+
+	// A new name leaves the person signed in. Disabling signs them out and keeps them out.
+	request(t, h, "PUT", route+"2", `{"displayName":"Alex R","username":"alex","email":"alex@example.com"}`, owner, 204)
+	if got := request(t, h, "GET", "/api/auth/session", "", alex, 200).Body.String(); !strings.Contains(got, `"displayName":"Alex R"`) {
+		t.Fatal(got)
+	}
+	request(t, h, "PUT", route+"2", `{"username":"alex","disabled":true}`, owner, 204)
+	request(t, h, "GET", "/api/lists", "", alex, 401)
+	login("alex", 403)
+	request(t, h, "PUT", route+"2", `{"username":"alex"}`, owner, 204)
+	alex = sessionFrom(t, login("alex", 204))
+
+	// Changing how you sign in needs your password. Changing your name does not.
+	const profile = "/api/account/profile"
+	request(t, h, "PUT", profile, `{"displayName":"Al","username":"alex"}`, alex, 204)
+	request(t, h, "PUT", profile, `{"username":"al"}`, alex, 400)
+	request(t, h, "PUT", profile, `{"username":"al","password":"managing-users"}`, alex, 204)
+
+	// Changing your password keeps this device and signs out the others.
+	other := sessionFrom(t, login("al", 204))
+	request(t, h, "PUT", "/api/account/password", `{"current":"managing-users","password":"a-new-password"}`, alex, 204)
+	request(t, h, "GET", "/api/lists", "", alex, 200)
+	request(t, h, "GET", "/api/lists", "", other, 401)
+}
+
+func TestPagesAndHealth(t *testing.T) {
+	a := testApp(t)
+	root := t.TempDir()
+	for name, text := range map[string]string{"index.html": "<app>", "main-ABCDEFGH.js": "js"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := a.handler(root)
+	for path, want := range map[string]string{"/": "<app>", "/settings/account": "<app>", "/main-ABCDEFGH.js": "js", "/healthz": "ok\n"} {
+		if got := request(t, h, "GET", path, "", nil, 200).Body.String(); got != want {
+			t.Errorf("%s: got %q", path, got)
+		}
+	}
+	request(t, h, "GET", "/missing.js", "", nil, 404)
+	request(t, h, "GET", "/api/missing", "", nil, 404)
+	if got := request(t, h, "GET", "/main-ABCDEFGH.js", "", nil, 200).Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("hashed file caching: %q", got)
+	}
+	a.db.Close()
+	request(t, h, "GET", "/healthz", "", nil, http.StatusServiceUnavailable)
+}
+
+func TestLogBufferKeepsNewest(t *testing.T) {
+	b := &logBuffer{}
+	for i := range logLimit + 10 {
+		b.add(logEntry{Time: time.Unix(int64(i), 0)})
+	}
+	if got := b.recent(0); len(got) != logLimit || got[0].Time.Unix() != logLimit+9 {
+		t.Fatalf("kept %d, newest %v", len(got), got[0].Time)
+	}
+}
