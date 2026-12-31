@@ -183,7 +183,9 @@ body:has(.tracker-dialog[open]) { overflow: hidden; }
 .masthead-inner { display: flex; align-items: center; gap: 4vw; min-height: 4.4rem; }
 .brand, .workspace-nav button, .list-picker { display: flex; align-items: center; gap: .55rem; background: none; border: none; color: var(--evergreen); }
 .brand { font: bold 1.52rem Georgia, serif; text-decoration: none; letter-spacing: -.045em; }
-.brand .icon { color: light-dark(#cd4146, #fa8888); width: 2rem; height: 2rem; }
+.brand-mark { flex: none; width: 2.4rem; height: 2.4rem; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.brand-tree { stroke: light-dark(#14604c, #a6e0ba); stroke-width: 3.6; }
+.brand-gift { stroke: light-dark(#cd4146, #fa8888); stroke-width: 2.4; }
 .workspace-nav { display: flex; align-self: stretch; gap: 1.6rem; }
 .workspace-nav button { position: relative; padding: 0 .15rem; color: var(--muted); font-size: .91rem; font-weight: 600; }
 .workspace-nav button[aria-current], .workspace-nav button:hover { color: var(--evergreen); }
@@ -346,7 +348,7 @@ gift-ornament { display: flex; }
   .workspace-nav { order: 3; width: 100%; justify-content: space-evenly; height: 3rem; }
   .workspace-nav button { font-size: .86rem; }
   .brand { font-size: 1.28rem; }
-  .brand .icon { width: 1.7rem; }
+  .brand-mark { width: 2rem; height: 2rem; }
   .workspace-controls { margin: .85rem 0; }
   .workspace-controls h1 { font-size: 1.45rem; }
   .mobile-year { display: inline; }

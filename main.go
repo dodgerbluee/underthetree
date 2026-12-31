@@ -103,7 +103,7 @@ func run() error {
 		Handler:           a.handler(root),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	log.Printf("Christmas gift tracker listening on %s", server.Addr)
+	log.Printf("Under the Tree listening on %s", server.Addr)
 	return server.ListenAndServe()
 }
 
