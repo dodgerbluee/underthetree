@@ -96,7 +96,7 @@
         <label>Name <input name="displayName" autocomplete="off" [(ngModel)]="form.displayName" maxlength="80"></label>
         <label>Username <input name="username" autocomplete="off" autocapitalize="none" [(ngModel)]="form.username" required maxlength="40"></label>
         <label>Email (optional) <input name="email" type="email" autocomplete="off" [(ngModel)]="form.email" maxlength="254"></label>
-        @if (!(editingSelf && editing?.hasPassword)) {
+        @if (!editingSelf) {
           <label>{{ editing ? 'New password' : 'Password' }}
             <input name="password" type="password" autocomplete="new-password" [(ngModel)]="form.password" minlength="10" maxlength="256"
               [required]="!editing" [placeholder]="editing ? (editing.hasPassword ? 'Leave blank to keep it' : 'None yet') : ''"></label>
@@ -114,9 +114,16 @@
         @if (editing.hasOidc) {
           <div class="settings-row">
             <div><strong>Single sign-on</strong> <span class="badge good">Connected</span>
-              @if (!editing.hasPassword) { <p class="muted settings-help">Set a password before disconnecting it.</p> }</div>
+              @if (!editing.hasPassword) { <p class="muted settings-help">{{ editingSelf ? 'Another administrator can set your password before you disconnect it.' : 'Set a password before disconnecting it.' }}</p> }</div>
             <button type="button" class="secondary" [disabled]="!editing.hasPassword" (click)="error = ''; confirming = 'disconnect'">Disconnect</button>
           </div>
+        }
+      }
+      @if (needsPassword) {
+        @if (store.user?.hasPassword) {
+          <label>Your current password <input name="current" type="password" autocomplete="current-password" [(ngModel)]="form.current" maxlength="256" required></label>
+        } @else {
+          <p class="muted settings-help">Your account has no password to confirm this with. Ask another administrator to set one, or use the reset command.</p>
         }
       }
       <modal-actions>

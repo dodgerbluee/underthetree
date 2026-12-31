@@ -173,13 +173,16 @@ func (a *app) registerAdmin(mux *http.ServeMux) {
 			a.unlinkSSO(w, r, id)
 		}
 	}))
-	mux.HandleFunc("POST /api/admin/users", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, _ account) {
+	mux.HandleFunc("POST /api/admin/users", a.requireAdmin(func(w http.ResponseWriter, r *http.Request, actor account) {
 		var input struct {
 			profileInput
-			Password string
-			Admin    bool
+			Password, Current string
+			Admin             bool
 		}
 		if !decode(w, r, &input) {
+			return
+		}
+		if input.Admin && !a.confirmAdmin(w, r, actor, input.Current) {
 			return
 		}
 		if _, ok := a.createLocalUser(w, r, input.profileInput, input.Password, input.Admin, false); ok {

@@ -258,10 +258,6 @@ func normalizeNumber(value string) string { return strings.TrimSuffix(value, ".0
 
 func recipientAlias(value string) string {
 	switch value {
-	case "G":
-		return "Person G"
-	case "N":
-		return "Person N"
 	case "boys":
 		return "Boys"
 	default:

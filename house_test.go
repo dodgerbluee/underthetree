@@ -247,6 +247,92 @@ func TestManagingUsers(t *testing.T) {
 	request(t, h, "GET", "/api/lists", "", other, 401)
 }
 
+func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
+	hash, err := passwordHash("acting-admin-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const users = "/api/admin/users"
+	for name, change := range map[string]struct{ method, path, body string }{
+		"create an administrator":  {"POST", users, `"username":"new","password":"a-new-password","admin":true`},
+		"make an administrator":    {"PUT", users + "/2", `"username":"alex","admin":true`},
+		"set a password in a form": {"PUT", users + "/2", `"username":"alex","password":"a-new-password"`},
+		"set a password":           {"PUT", users + "/2/password", `"password":"a-new-password"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := testApp(t)
+			if _, err := a.db.Exec(`INSERT INTO users(id,username,password,instance_admin) VALUES (1,'owner',?,1),(2,'alex',?,0)`, hash, hash); err != nil {
+				t.Fatal(err)
+			}
+			h := a.handler(t.TempDir())
+			login := func(name string) *http.Cookie {
+				return sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"`+name+`","password":"acting-admin-password"}`, nil, 204))
+			}
+			owner := login("owner")
+			login("alex")
+			state := func() (all string) {
+				t.Helper()
+				if err := a.db.QueryRow(`SELECT (SELECT count(*) FROM sessions) || group_concat(username || instance_admin || disabled || COALESCE(password,'')) FROM users`).Scan(&all); err != nil {
+					t.Fatal(err)
+				}
+				return all
+			}
+			try := func(current string, status int, message string) {
+				t.Helper()
+				before := state()
+				w := request(t, h, change.method, change.path, "{"+change.body+current+"}", owner, status)
+				if !strings.Contains(w.Body.String(), message) {
+					t.Fatalf("got %s, want %q", w.Body, message)
+				}
+				if status != 204 && state() != before {
+					t.Fatal("a refused request changed something")
+				}
+			}
+			const right = `,"current":"acting-admin-password"`
+			try("", 400, "Enter your current password")
+			try(`,"current":"wrong-password"`, 400, "Incorrect current password")
+
+			for a.auth.attempts.allow(&a.auth.attempts.addresses, "192.0.2.1", attemptsPerAddress) {
+			}
+			// These are refused without hashing anything, which would wait here forever.
+			for range cap(passwordSlots) {
+				passwordSlots <- struct{}{}
+			}
+			try("", 400, "Enter your current password")
+			try(right, 429, "Too many attempts")
+			if _, err := a.db.Exec(`UPDATE users SET password=NULL WHERE id=1`); err != nil {
+				t.Fatal(err)
+			}
+			try(right, 403, "Ask another administrator")
+			for range cap(passwordSlots) {
+				<-passwordSlots
+			}
+
+			if _, err := a.db.Exec(`UPDATE users SET password=? WHERE id=1`, hash); err != nil {
+				t.Fatal(err)
+			}
+			a.auth.attempts = loginLimiter{}
+			before := state()
+			try(right, 204, "")
+			if state() == before {
+				t.Fatal("the change was not saved")
+			}
+		})
+	}
+
+	// Ordinary accounts, demoting and disabling do not ask, nor does editing someone who is already an administrator.
+	a := testApp(t)
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password,instance_admin) VALUES (1,'owner',?,1),(2,'alex',?,1)`, hash, hash); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	owner := sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"owner","password":"acting-admin-password"}`, nil, 204))
+	request(t, h, "POST", users, `{"username":"new","password":"a-new-password"}`, owner, 204)
+	request(t, h, "PUT", users+"/2", `{"displayName":"Alex","username":"alex","admin":true}`, owner, 204)
+	request(t, h, "PUT", users+"/2", `{"username":"alex","admin":true,"disabled":true}`, owner, 204)
+	request(t, h, "PUT", users+"/2", `{"username":"alex"}`, owner, 204)
+}
+
 func TestPagesAndHealth(t *testing.T) {
 	a := testApp(t)
 	root := t.TempDir()

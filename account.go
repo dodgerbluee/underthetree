@@ -142,6 +142,21 @@ func (a *app) confirmAccountPassword(w http.ResponseWriter, r *http.Request, use
 	return stored.String, true
 }
 
+// confirmAdmin asks an administrator for their own password before anything that could
+// outlast a stolen session: making an administrator, or setting someone's password.
+func (a *app) confirmAdmin(w http.ResponseWriter, r *http.Request, actor account, password string) bool {
+	if !actor.HasPassword {
+		problem(w, 403, "Your account has no password to confirm this with. Ask another administrator to set one, or use the reset command.")
+		return false
+	}
+	if password == "" {
+		problem(w, 400, "Enter your current password.")
+		return false
+	}
+	_, ok := a.confirmAccountPassword(w, r, actor, password)
+	return ok
+}
+
 func (a *app) updatePassword(w http.ResponseWriter, r *http.Request, user account) {
 	var input struct{ Current, Password string }
 	if !decode(w, r, &input) {

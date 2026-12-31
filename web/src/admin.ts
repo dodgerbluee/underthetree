@@ -73,14 +73,17 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
 
   setLevel(level: string) { this.level = level; return this.act(() => this.refreshLogs()); }
 
-  private blankUser() { return { displayName: '', username: '', email: '', password: '', admin: false, disabled: false }; }
+  private blankUser() { return { displayName: '', username: '', email: '', password: '', current: '', admin: false, disabled: false }; }
 
   get editingSelf() { return !!this.editing && this.editing.id === this.store.user?.id; }
+
+  /** Making an administrator or setting a password needs your own password. */
+  get needsPassword() { return this.form.admin && !this.editing?.admin || !!this.editing && !!this.form.password; }
 
   openUser(user?: Account) {
     this.error = '';
     this.editing = user;
-    this.form = user ? { displayName: user.displayName, username: user.username, email: user.email, password: '', admin: user.admin, disabled: user.disabled } : this.blankUser();
+    this.form = user ? { displayName: user.displayName, username: user.username, email: user.email, password: '', current: '', admin: user.admin, disabled: user.disabled } : this.blankUser();
     this.modal = 'user';
   }
 
