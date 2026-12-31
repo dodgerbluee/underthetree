@@ -72,14 +72,14 @@
         <button class="secondary" (click)="paused = !paused">{{ paused ? 'Resume' : 'Pause' }}</button>
       </div>
     </div>
-    <p class="muted settings-help">Newest first. Restarting the app clears this list.</p>
+    <p class="muted settings-help">{{ paused ? 'Paused.' : 'Updates by itself.' }} Newest first. Restarting the app clears this list.</p>
     <ul class="item-list">
       @for (item of logs; track $index) {
         <li><button type="button" class="item-row" (click)="entry = item">
           <span class="item-text"><span>{{ item.message }}</span><span class="muted">{{ item.time | date:'MMM d, h:mm:ss a' }}</span></span>
           <span class="badges">@if (item.level === 'ERROR') { <span class="badge bad">Error</span> } @else if (item.level === 'WARN') { <span class="badge">Warning</span> }</span>
         </button></li>
-      } @empty { <li class="muted item-empty">Nothing at this level since the app started.</li> }
+      } @empty { <li class="muted item-empty">{{ level === 'ERROR' ? 'No errors' : level === 'WARN' ? 'No warnings or errors' : 'Nothing' }} since the app started.</li> }
     </ul>
   </section>
 }
