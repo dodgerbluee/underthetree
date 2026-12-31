@@ -292,7 +292,7 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 			try("", 400, "Enter your current password")
 			try(`,"current":"wrong-password"`, 400, "Incorrect current password")
 
-			for a.auth.attempts.allow(&a.auth.attempts.addresses, "192.0.2.1", attemptsPerAddress) {
+			for a.auth.attempts.allow(&a.auth.attempts.sessions, tokenHash(owner.Value), attemptsPerSession) {
 			}
 			// These are refused without hashing anything, which would wait here forever.
 			for range cap(passwordSlots) {
@@ -331,6 +331,82 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 	request(t, h, "PUT", users+"/2", `{"displayName":"Alex","username":"alex","admin":true}`, owner, 204)
 	request(t, h, "PUT", users+"/2", `{"username":"alex","admin":true,"disabled":true}`, owner, 204)
 	request(t, h, "PUT", users+"/2", `{"username":"alex"}`, owner, 204)
+}
+
+func TestConfirmingIsLimitedPerSession(t *testing.T) {
+	a := testApp(t)
+	hash, err := passwordHash("confirming-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES (1,'alex',?)`, hash); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	login := func() *http.Cookie {
+		return sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"alex","password":"confirming-password"}`, nil, 204))
+	}
+	stolen, own := login(), login()
+	const profile, right = "/api/account/profile", `{"username":"alex","email":"alex@example.com","password":"confirming-password"}`
+	for range attemptsPerSession {
+		request(t, h, "PUT", profile, `{"username":"al","password":"wrong"}`, stolen, 400)
+	}
+	request(t, h, "PUT", profile, right, stolen, 429)
+	request(t, h, "DELETE", "/api/account/sso", `{"password":"confirming-password"}`, stolen, 429)
+
+	// Guesses at signing in do not count against an open session, nor the other way round.
+	login()
+	for a.auth.attempts.allow(&a.auth.attempts.accounts, "alex", attemptsPerAccount) {
+	}
+	for a.auth.attempts.allow(&a.auth.attempts.addresses, "192.0.2.1", attemptsPerAddress) {
+	}
+	request(t, h, "POST", "/api/auth/login", `{"username":"alex","password":"confirming-password"}`, nil, 429)
+	request(t, h, "PUT", profile, right, own, 204)
+
+	passwordsWaiting.Add(maxPasswordsWaiting)
+	defer passwordsWaiting.Add(-maxPasswordsWaiting)
+	request(t, h, "PUT", profile, `{"username":"al","password":"confirming-password"}`, own, 429)
+}
+
+func TestNothingToConfirmWith(t *testing.T) {
+	a := testApp(t)
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,email) VALUES (1,'alex','alex@example.com');
+		INSERT INTO identities VALUES('https://id.example.test','one',1);
+		INSERT INTO login_settings(id,oidc_enabled,issuer,client_id,client_secret) VALUES (1,1,'https://id.example.test','client','');`); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	w := httptest.NewRecorder()
+	if err := a.newSession(w, httptest.NewRequest("GET", "/", nil), 1, -1); err != nil {
+		t.Fatal(err)
+	}
+	alex := sessionFrom(t, w)
+	for _, admin := range []bool{false, true} {
+		if _, err := a.db.Exec(`UPDATE users SET instance_admin=?`, admin); err != nil {
+			t.Fatal(err)
+		}
+		want := "Ask an administrator"
+		if admin {
+			want = "Ask another administrator"
+		}
+		for _, change := range [][3]string{
+			{"PUT", "/api/account/profile", `{"username":"al","email":"alex@example.com"}`},
+			{"PUT", "/api/account/profile", `{"username":"alex","email":"al@example.com"}`},
+			{"PUT", "/api/account/password", `{"current":"","password":"a-new-password"}`},
+			{"POST", "/api/auth/oidc/link", `{"password":""}`},
+			{"DELETE", "/api/account/sso", `{"password":""}`},
+		} {
+			if got := request(t, h, change[0], change[1], change[2], alex, 403).Body.String(); !strings.Contains(got, want) {
+				t.Fatalf("%s %s: got %s", change[0], change[1], got)
+			}
+		}
+	}
+	request(t, h, "PUT", "/api/account/profile", `{"displayName":"Alex R","username":"alex","email":"alex@example.com"}`, alex, 204)
+	var ok bool
+	if err := a.db.QueryRow(`SELECT username='alex' AND email='alex@example.com' AND display_name='Alex R' AND password IS NULL
+		AND EXISTS(SELECT 1 FROM identities) FROM users`).Scan(&ok); err != nil || !ok {
+		t.Fatalf("a refused request changed something, or the new name was not saved: %v", err)
+	}
 }
 
 func TestPagesAndHealth(t *testing.T) {

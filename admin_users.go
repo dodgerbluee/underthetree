@@ -86,7 +86,7 @@ func (a *app) resetUserPassword(w http.ResponseWriter, r *http.Request, actor ac
 		problem(w, 403, "Change your own password under Settings > Account.")
 		return
 	}
-	if !a.confirmAdmin(w, r, actor, input.Current) {
+	if _, ok := a.confirmAccountPassword(w, r, actor, input.Current); !ok {
 		return
 	}
 	hash, err := passwordHash(input.Password)
@@ -156,8 +156,10 @@ func (a *app) updateAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 		return
 	}
 	confirm := input.Password != "" || input.Admin && !admin
-	if confirm && !a.confirmAdmin(w, r, actor, input.Current) {
-		return
+	if confirm {
+		if _, ok := a.confirmAccountPassword(w, r, actor, input.Current); !ok {
+			return
+		}
 	}
 	var hash sql.NullString
 	if input.Password != "" {

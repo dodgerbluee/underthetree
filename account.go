@@ -101,7 +101,7 @@ func (a *app) updateProfile(w http.ResponseWriter, r *http.Request, user account
 		problem(w, 400, message)
 		return
 	}
-	if user.HasPassword && (input.Username != user.Username || input.Email != user.Email) {
+	if input.Username != user.Username || input.Email != user.Email {
 		if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
 			return
 		}
@@ -121,12 +121,26 @@ func (a *app) updateProfile(w http.ResponseWriter, r *http.Request, user account
 	w.WriteHeader(204)
 }
 
+// confirmAccountPassword asks people for their own password before anything that could
+// outlast a stolen session. An account without one is refused, never waved through.
 func (a *app) confirmAccountPassword(w http.ResponseWriter, r *http.Request, user account, password string) (string, bool) {
+	if !user.HasPassword {
+		message := "Your account has no password to confirm this with. Ask an administrator to set one."
+		if user.Admin {
+			message = "Your account has no password to confirm this with. Ask another administrator to set one, or use the reset command."
+		}
+		problem(w, 403, message)
+		return "", false
+	}
+	if password == "" {
+		problem(w, 400, "Enter your current password.")
+		return "", false
+	}
 	if len(password) > 256 {
 		problem(w, 400, "Incorrect current password.")
 		return "", false
 	}
-	if !a.allowPasswordAttempt(r, user.Username) {
+	if !a.allowConfirmation(r) {
 		problem(w, 429, "Too many attempts. Try again in a minute.")
 		return "", false
 	}
@@ -140,21 +154,6 @@ func (a *app) confirmAccountPassword(w http.ResponseWriter, r *http.Request, use
 		return "", false
 	}
 	return stored.String, true
-}
-
-// confirmAdmin asks an administrator for their own password before anything that could
-// outlast a stolen session: making an administrator, or setting someone's password.
-func (a *app) confirmAdmin(w http.ResponseWriter, r *http.Request, actor account, password string) bool {
-	if !actor.HasPassword {
-		problem(w, 403, "Your account has no password to confirm this with. Ask another administrator to set one, or use the reset command.")
-		return false
-	}
-	if password == "" {
-		problem(w, 400, "Enter your current password.")
-		return false
-	}
-	_, ok := a.confirmAccountPassword(w, r, actor, password)
-	return ok
 }
 
 func (a *app) updatePassword(w http.ResponseWriter, r *http.Request, user account) {

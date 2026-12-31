@@ -37,6 +37,8 @@ The client secret is encrypted with `secret.key`, a file created beside the data
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
 
+Confirming your current password while signed in allows 10 attempts a minute on each device, counted separately from sign-ins. An account without a password cannot change its username or email until an administrator sets one.
+
 ## Import the spreadsheets
 
 Run a dry run first. It reports source cells whose prices or assignments need review.
