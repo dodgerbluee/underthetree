@@ -60,20 +60,24 @@ jobs:
       - name: Set image tags
         id: image
         run: |
+          # The app shows this number, and promotion releases it unchanged.
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version="${GITHUB_REF_NAME#v}"
+            tag="$version"
           else
-            version="sha-$GITHUB_SHA"
+            tags=$(git ls-remote --tags --refs origin)
+            version=$(scripts/next-version.sh <<< "$tags")
+            tag="sha-$GITHUB_SHA"
           fi
-          if [[ ! "$version" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
-            echo "::error::Invalid Docker tag: $version"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release version: $version"
             exit 1
           fi
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           {
-            if [[ "$GITHUB_REF_TYPE" == tag ]]; then echo "version=$version"; else echo "version=${GITHUB_SHA::7}"; fi
+            echo "version=$version"
             echo "tags<<EOF"
-            echo "$image:$version"
+            echo "$image:$tag"
             if [[ "$GITHUB_REF_TYPE" == branch && ( "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == master ) ]]; then
               echo "$image:dev"
             fi
@@ -93,6 +97,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: linux/amd64,linux/arm64
