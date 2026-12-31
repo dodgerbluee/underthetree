@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/crypto/argon2"
 	"golang.org/x/oauth2"
 )
 
@@ -112,7 +111,7 @@ func passwordHash(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	digest := argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
+	digest := passwordDigest(password, salt)
 	return base64.RawStdEncoding.EncodeToString(append(salt, digest...)), nil
 }
 
@@ -122,7 +121,7 @@ func validPassword(password, hash string) bool {
 	if !configured {
 		data = make([]byte, 48)
 	}
-	digest := argon2.IDKey([]byte(password), data[:16], 3, 64*1024, 2, 32)
+	digest := passwordDigest(password, data[:16])
 	return subtle.ConstantTimeCompare(digest, data[16:]) == 1 && configured
 }
 

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"hash/maphash"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/crypto/argon2"
 )
 
 const (
@@ -14,49 +18,62 @@ const (
 	attemptsPerAccount = 30
 )
 
+// loginLimiter counts recent attempts in a fixed number of slots chosen by a secret
+// hash. Unlike a growing table, junk requests can neither push out someone's count
+// nor fill it up and block everyone.
 type loginLimiter struct {
 	sync.Mutex
-	buckets map[string]attemptBucket
+	seed      maphash.Seed
+	addresses [16384]attempts
+	accounts  [16384]attempts
 }
-type attemptBucket struct {
+type attempts struct {
 	count   int
 	expires time.Time
 }
 
-func (l *loginLimiter) allow(key string, limit int) bool {
+func (l *loginLimiter) allow(slots *[16384]attempts, key string, limit int) bool {
 	l.Lock()
 	defer l.Unlock()
-	now := time.Now()
-	if l.buckets == nil {
-		l.buckets = make(map[string]attemptBucket)
+	if l.seed == (maphash.Seed{}) {
+		l.seed = maphash.MakeSeed()
 	}
-	for key, entry := range l.buckets {
-		if now.After(entry.expires) {
-			delete(l.buckets, key)
-		}
+	slot := &slots[maphash.String(l.seed, key)%uint64(len(slots))]
+	if now := time.Now(); now.After(slot.expires) {
+		*slot = attempts{expires: now.Add(time.Minute)}
 	}
-	entry, exists := l.buckets[key]
-	if !exists {
-		if len(l.buckets) >= 4096 {
-			return false
-		}
-		entry.expires = now.Add(time.Minute)
-	}
-	if entry.count >= limit {
+	if slot.count >= limit {
 		return false
 	}
-	entry.count++
-	l.buckets[key] = entry
+	slot.count++
 	return true
 }
 
 // allowPasswordAttempt limits guesses from one address and, so that changing address
 // does not help, guesses at one account.
 func (a *app) allowPasswordAttempt(r *http.Request, username string) bool {
-	if !a.auth.attempts.allow("address "+clientAddress(r), attemptsPerAddress) {
+	limiter := &a.auth.attempts
+	if passwordsWaiting.Load() >= maxPasswordsWaiting || !limiter.allow(&limiter.addresses, clientAddress(r), attemptsPerAddress) {
 		return false
 	}
-	return username == "" || a.auth.attempts.allow("account "+strings.ToLower(username), attemptsPerAccount)
+	return username == "" || limiter.allow(&limiter.accounts, strings.ToLower(username), attemptsPerAccount)
+}
+
+// Each password takes 64 MB to hash, so a burst of sign-ins could use up the server's
+// memory. A few run at once and a short queue waits.
+const maxPasswordsWaiting = 20
+
+var (
+	passwordSlots    = make(chan struct{}, 3)
+	passwordsWaiting atomic.Int32
+)
+
+func passwordDigest(password string, salt []byte) []byte {
+	passwordsWaiting.Add(1)
+	passwordSlots <- struct{}{}
+	passwordsWaiting.Add(-1)
+	defer func() { <-passwordSlots }()
+	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
 }
 
 func local(ip netip.Addr) bool {
