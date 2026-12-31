@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -466,5 +469,30 @@ func TestLogBufferKeepsNewest(t *testing.T) {
 	}
 	if got := b.recent(0); len(got) != logLimit || got[0].Time.Unix() != logLimit+9 {
 		t.Fatalf("kept %d, newest %v", len(got), got[0].Time)
+	}
+}
+
+func TestLogsShowWhatHappens(t *testing.T) {
+	a := testApp(t)
+	before := slog.Default()
+	slog.SetDefault(slog.New(&logHandler{Handler: slog.NewTextHandler(io.Discard, nil), buffer: a.logs}))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	h := a.handler(t.TempDir())
+	admin := sessionFrom(t, request(t, h, "POST", "/api/auth/setup", `{"username":"greta","password":"testing-only-123"}`, nil, 204))
+	request(t, h, "GET", "/api/admin/users", "", admin, 200)
+	request(t, h, "GET", "/api/admin/users", "", nil, 401)
+	request(t, h, "GET", "/api/"+strings.Repeat("x", 5000), "", nil, 404)
+	request(t, h, "POST", "/api/groups", `{"name":"Secret surprise"}`, admin, 201)
+
+	var seen []string
+	for _, e := range a.logs.recent(slog.LevelDebug) {
+		seen = append(seen, e.Message)
+		if strings.Contains(e.Message+e.Detail, "surprise") {
+			t.Errorf("the log gives away a list: %+v", e)
+		}
+	}
+	want := []string{"POST /api/groups", "GET /api/" + strings.Repeat("x", 95) + "…", "GET /api/admin/users", "POST /api/auth/setup", "Signed in"}
+	if !slices.Equal(seen, want) {
+		t.Errorf("got %q, want %q", seen, want)
 	}
 }

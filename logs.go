@@ -83,3 +83,40 @@ func (a *app) listLogs(w http.ResponseWriter, r *http.Request, _ account) {
 	}
 	reply(w, 200, a.logs.recent(level))
 }
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// logRequests notes every change and every refused request. Reading is left out, or the
+// open pages would soon push everything else out of the list. It names no user or gift:
+// administrators cannot open other people's lists.
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		started, out := time.Now(), &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(out, r)
+		status := max(out.status, http.StatusOK)
+		if reading := r.Method == "GET" || r.Method == "HEAD"; reading && status < 400 {
+			return
+		}
+		path := r.URL.Path
+		if len(path) > 100 { // Strangers choose it, and the list is kept in memory.
+			path = path[:100] + "…"
+		}
+		slog.Info(r.Method+" "+path, "status", status, "took", time.Since(started).Round(time.Millisecond), "address", clientAddress(r))
+	})
+}

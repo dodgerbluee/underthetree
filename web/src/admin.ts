@@ -50,7 +50,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     });
     this.timer = setInterval(() => {
       if (this.tab === 'logs' && !this.paused && !this.busy && !this.entry && document.visibilityState === 'visible') void this.refreshLogs().catch(() => {});
-    }, 5000);
+    }, 2000);
   }
 
   ngOnDestroy() { clearInterval(this.timer); }
