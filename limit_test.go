@@ -30,6 +30,13 @@ func TestJunkAttemptsNeitherResetNorBlockAnAccount(t *testing.T) {
 	if attempt("203.0.113.2", "robin") {
 		t.Fatal("junk attempts reset the account limit")
 	}
+	a.auth.attempts.remember("robin", "203.0.113.7")
+	if !attempt("203.0.113.7", "Robin") {
+		t.Fatal("guesses by strangers locked out the owner")
+	}
+	if attempt("203.0.113.8", "robin") {
+		t.Fatal("a stranger got the owner's exemption")
+	}
 	refused := 0
 	for i := range 100 {
 		if !attempt(fmt.Sprintf("192.0.2.%d", i), fmt.Sprintf("person%d", i)) {

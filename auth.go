@@ -305,6 +305,7 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	a.auth.attempts.remember(input.Username, clientAddress(r))
 	w.WriteHeader(204)
 }
 

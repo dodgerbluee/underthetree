@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -16,28 +18,67 @@ const sealedPrefix = "enc:v1:"
 
 // loadKey reads the key that encrypts stored secrets, creating it on first use.
 // It lives beside the database in its own file, so a copy of the database alone
-// does not reveal them.
-func loadKey(path string) ([]byte, error) {
+// does not reveal them. An empty file, left by a full disk, is replaced only when
+// inUse says that nothing was encrypted with the lost key.
+func loadKey(path string, inUse func() (bool, error)) ([]byte, error) {
 	key, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		key = make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil && len(key) == 0 {
+		used, err := inUse()
+		if err != nil {
 			return nil, err
 		}
-		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return nil, fmt.Errorf("create %s: %w", path, err)
+		if !used {
+			return createKey(path)
 		}
-		_, err = file.Write(key)
-		return key, errors.Join(err, file.Sync(), file.Close())
 	}
 	if err != nil {
-		return nil, err
+		return createKey(path)
 	}
 	if len(key) != 32 {
 		return nil, fmt.Errorf("%s is damaged: restore it from a backup, or delete it and enter saved secrets again", path)
 	}
 	return key, nil
+}
+
+// createKey puts the finished file in place in one step, so it is never half written.
+func createKey(path string) ([]byte, error) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".secret-*") // Readable only by its owner.
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", path, err)
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(key)
+	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
+		return nil, fmt.Errorf("write %s: %w", path, err)
+	}
+	return key, os.Rename(file.Name(), path)
+}
+
+func (a *app) secretsSealed() (sealed bool, err error) {
+	err = a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_settings WHERE client_secret LIKE ?)`, sealedPrefix+"%").Scan(&sealed)
+	return sealed, err
+}
+
+// scrub rewrites the database once, because replacing a readable secret with an
+// encrypted one leaves the old bytes in unused parts of the file and its log.
+func (a *app) scrub(ctx context.Context) error {
+	var done int
+	if err := a.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&done); err != nil || done > 0 {
+		return err
+	}
+	for _, statement := range []string{`VACUUM`, `PRAGMA user_version=1`, `PRAGMA wal_checkpoint(TRUNCATE)`} {
+		if _, err := a.db.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("clear old secrets from the database: %w", err)
+		}
+	}
+	return nil
 }
 
 func (a *app) cipher() (cipher.AEAD, error) {
