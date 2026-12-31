@@ -227,6 +227,7 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 		Revision                             int64
 		Enabled, AutoRegister                bool
 		Name, Issuer, ClientID, ClientSecret string
+		Current                              string
 	}
 	if !decode(w, r, &s) {
 		return
@@ -253,6 +254,14 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 			s.ClientSecret = previous.Secret
 		}
 	}
+	// Whoever controls the provider decides who signs in. Renaming, turning off and removing it do not ask.
+	removing := s.Issuer == "" && s.ClientID == "" && s.ClientSecret == ""
+	moved := s.Issuer != previous.Issuer || s.ClientID != previous.ClientID || s.ClientSecret != previous.Secret
+	if s.Enabled && !previous.Enabled || moved && !removing {
+		if _, ok := a.confirmAccountPassword(w, r, user, s.Current); !ok {
+			return
+		}
+	}
 	if s.Enabled {
 		if s.ClientID == "" || s.ClientSecret == "" {
 			problem(w, 400, "Enter the client ID and client secret.")
@@ -271,7 +280,7 @@ func (a *app) saveLoginSettings(w http.ResponseWriter, r *http.Request, user acc
 			return
 		}
 		if !hasPassword {
-			problem(w, 400, "Give your own account a password in Users before turning off single sign-on.")
+			problem(w, 400, "You have no password to sign in with. Ask another administrator to set one before turning off single sign-on.")
 			return
 		}
 	}

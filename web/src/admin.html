@@ -161,6 +161,13 @@
       @if (login.hasSecret) { <p class="muted settings-help">Changing the address or client ID needs the secret again.</p> }
       <label class="check-field"><input type="checkbox" name="enabled" [(ngModel)]="provider.enabled"> Offer it on the sign-in page</label>
       <label class="check-field"><input type="checkbox" name="autoRegister" [(ngModel)]="provider.autoRegister"> Create an account the first time someone signs in with it</label>
+      @if (providerNeedsPassword) {
+        @if (store.user?.hasPassword) {
+          <label>Your current password <input name="current" type="password" autocomplete="current-password" [(ngModel)]="provider.current" maxlength="256" required></label>
+        } @else {
+          <p class="muted settings-help">Your account has no password to confirm this with. Ask another administrator to set one, or use the reset command.</p>
+        }
+      }
       @if (tested) { <p class="message dialog-message" role="status">{{ tested }}</p> }
       <modal-actions>
         <button type="button" class="ghost extra" [disabled]="!provider.issuer.trim()" (click)="test(provider.issuer.trim(), true)">Test connection</button>

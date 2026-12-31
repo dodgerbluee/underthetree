@@ -184,7 +184,7 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	request(t, h, "GET", "/api/admin/login", "", bob, 403)
 	request(t, h, "PUT", "/api/admin/login", "{}", bob, 403)
 	request(t, h, "POST", "/api/admin/login/test", `{"issuer":"`+issuer+`"}`, local, 204)
-	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"enabled":true,"autoRegister":true,"name":"Family SSO",
+	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"enabled":true,"autoRegister":true,"name":"Family SSO","current":"1234567890",
   "issuer":"`+issuer+`","clientId":"test-client","clientSecret":"test-secret"}`, local, 204)
 	configured := request(t, h, "GET", "/api/admin/login", "", local, 200)
 	if strings.Contains(configured.Body.String(), "test-secret") || !strings.Contains(configured.Body.String(), `"hasSecret":true`) {
@@ -271,6 +271,11 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	}
 	request(t, h, "PUT", "/api/admin/login", `{"revision":1,"enabled":true,"autoRegister":false,"name":"Family SSO",
   "issuer":"`+issuer+`","clientId":"test-client"}`, local, 204)
+	// Turning it off does not ask for a password. Turning it on does.
+	same := `,"name":"Family SSO","issuer":"` + issuer + `","clientId":"test-client"`
+	request(t, h, "PUT", "/api/admin/login", `{"revision":2,"enabled":false`+same+`}`, local, 204)
+	request(t, h, "PUT", "/api/admin/login", `{"revision":3,"enabled":true`+same+`}`, local, 400)
+	request(t, h, "PUT", "/api/admin/login", `{"revision":3,"enabled":true`+same+`,"current":"1234567890"}`, local, 204)
 	// Passwords keep working whatever happens to single sign-on.
 	request(t, h, "POST", "/api/auth/login", `{"username":"alice","password":"1234567890"}`, nil, 204)
 	var stored string

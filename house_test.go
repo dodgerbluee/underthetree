@@ -252,16 +252,31 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const users = "/api/admin/users"
-	for name, change := range map[string]struct{ method, path, body string }{
-		"create an administrator":  {"POST", users, `"username":"new","password":"a-new-password","admin":true`},
-		"make an administrator":    {"PUT", users + "/2", `"username":"alex","admin":true`},
-		"set a password in a form": {"PUT", users + "/2", `"username":"alex","password":"a-new-password"`},
-		"set a password":           {"PUT", users + "/2/password", `"password":"a-new-password"`},
+	const users, provider = "/api/admin/users", "/api/admin/login"
+	for name, change := range map[string]struct {
+		method, path, body string
+		done               int
+	}{
+		"create an administrator":  {"POST", users, `"username":"new","password":"a-new-password","admin":true`, 204},
+		"make an administrator":    {"PUT", users + "/2", `"username":"alex","admin":true`, 204},
+		"set a password in a form": {"PUT", users + "/2", `"username":"alex","password":"a-new-password"`, 204},
+		"set a password":           {"PUT", users + "/2/password", `"password":"a-new-password"`, 204},
+		"change provider address":  {"PUT", provider, `"revision":1,"issuer":"https://other.example.test","clientId":"client","clientSecret":"secret"`, 204},
+		"change provider client":   {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"other","clientSecret":"secret"`, 204},
+		"change provider secret":   {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"client","clientSecret":"other"`, 204},
+		// Nothing answers at this address, so the right password gets as far as that error.
+		"turn provider on": {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"client","enabled":true`, 400},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := testApp(t)
 			if _, err := a.db.Exec(`INSERT INTO users(id,username,password,instance_admin) VALUES (1,'owner',?,1),(2,'alex',?,0)`, hash, hash); err != nil {
+				t.Fatal(err)
+			}
+			secret, err := a.seal("secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.db.Exec(`INSERT INTO login_settings(id,oidc_enabled,issuer,client_id,client_secret) VALUES (1,0,'https://127.0.0.1:1','client',?)`, secret); err != nil {
 				t.Fatal(err)
 			}
 			h := a.handler(t.TempDir())
@@ -272,7 +287,8 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 			login("alex")
 			state := func() (all string) {
 				t.Helper()
-				if err := a.db.QueryRow(`SELECT (SELECT count(*) FROM sessions) || group_concat(username || instance_admin || disabled || COALESCE(password,'')) FROM users`).Scan(&all); err != nil {
+				if err := a.db.QueryRow(`SELECT (SELECT count(*) FROM sessions) || group_concat(username || instance_admin || disabled || COALESCE(password,''))
+					|| (SELECT revision || oidc_enabled || issuer || client_id || client_secret FROM login_settings) FROM users`).Scan(&all); err != nil {
 					t.Fatal(err)
 				}
 				return all
@@ -313,8 +329,8 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 			}
 			a.auth.attempts = loginLimiter{}
 			before := state()
-			try(right, 204, "")
-			if state() == before {
+			try(right, change.done, "")
+			if change.done == 204 && state() == before {
 				t.Fatal("the change was not saved")
 			}
 		})
@@ -331,6 +347,17 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 	request(t, h, "PUT", users+"/2", `{"displayName":"Alex","username":"alex","admin":true}`, owner, 204)
 	request(t, h, "PUT", users+"/2", `{"username":"alex","admin":true,"disabled":true}`, owner, 204)
 	request(t, h, "PUT", users+"/2", `{"username":"alex"}`, owner, 204)
+
+	// Adding a provider asks. Renaming it, turning it off and removing it do not.
+	const added = `"issuer":"https://id.example.test","clientId":"client","clientSecret":"secret"`
+	request(t, h, "PUT", provider, `{"revision":0,`+added+`}`, owner, 400)
+	request(t, h, "PUT", provider, `{"revision":0,`+added+`,"current":"acting-admin-password"}`, owner, 204)
+	request(t, h, "PUT", provider, `{"revision":1,"name":"New name","issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
+	if _, err := a.db.Exec(`UPDATE login_settings SET oidc_enabled=1`); err != nil {
+		t.Fatal(err)
+	}
+	request(t, h, "PUT", provider, `{"revision":2,"issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
+	request(t, h, "PUT", provider, `{"revision":3}`, owner, 204)
 }
 
 func TestConfirmingIsLimitedPerSession(t *testing.T) {
