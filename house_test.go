@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"net/http"
@@ -60,6 +61,14 @@ func TestUpgradeKeepsDataAndBacksUp(t *testing.T) {
 	if err := db.QueryRow(`SELECT client_secret FROM login_settings`).Scan(&stored); err != nil || strings.Contains(stored, "plain-secret") {
 		t.Fatal("the client secret is still readable in the database")
 	}
+	if err := a.scrub(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{path, path + "-wal"} {
+		if data, _ := os.ReadFile(file); bytes.Contains(data, []byte("plain-secret")) {
+			t.Fatalf("the client secret is still readable in %s", filepath.Base(file))
+		}
+	}
 
 	copies, _ := filepath.Glob(path + ".before-v*")
 	if len(copies) != 1 {
@@ -91,12 +100,14 @@ func TestUpgradeKeepsDataAndBacksUp(t *testing.T) {
 }
 
 func TestSecretKey(t *testing.T) {
+	used := false
+	inUse := func() (bool, error) { return used, nil }
 	path := filepath.Join(t.TempDir(), "secret.key")
-	key, err := loadKey(path)
+	key, err := loadKey(path, inUse)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := loadKey(path)
+	again, err := loadKey(path, inUse)
 	if err != nil || string(again) != string(key) {
 		t.Fatalf("key changed between starts: %v", err)
 	}
@@ -115,8 +126,23 @@ func TestSecretKey(t *testing.T) {
 	if err := os.WriteFile(path, []byte("short"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadKey(path); err == nil {
+	if _, err := loadKey(path, inUse); err == nil {
 		t.Fatal("a damaged key was accepted")
+	}
+	// A full disk can leave an empty file.
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	used = true
+	if _, err := loadKey(path, inUse); err == nil {
+		t.Fatal("a lost key was silently replaced")
+	}
+	used = false
+	if key, err := loadKey(path, inUse); err != nil || len(key) != 32 {
+		t.Fatalf("an empty key file stopped the app: %v", err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 || info.Size() != 32 {
+		t.Fatalf("new key file: %v %v", info, err)
 	}
 }
 
@@ -167,7 +193,7 @@ func TestSignInLimits(t *testing.T) {
 		t.Fatalf("one person's mistakes blocked another: %d", got)
 	}
 	for i := attemptsPerAddress; i < attemptsPerAccount; i++ {
-		a.auth.attempts.allow("account alex", attemptsPerAccount)
+		a.auth.attempts.allow(&a.auth.attempts.accounts, "alex", attemptsPerAccount)
 	}
 	if got := try("198.51.100.3", "ALEX"); got != 429 {
 		t.Fatalf("one account was not limited across addresses: %d", got)
