@@ -25,7 +25,7 @@ Works with Authentik and other OpenID Connect providers. Usernames and passwords
 
 1. Set `PUBLIC_ORIGIN` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
 2. Open **Admin > Sign-in** and copy the callback address into a confidential OAuth2/OpenID provider. Enable the authorization code flow and the `openid` and `profile` scopes.
-3. Choose **Add provider** and enter its issuer address, client ID and client secret. **Test connection** checks the address before you save.
+3. Choose **Add provider** and enter its issuer address, client ID and client secret. **Test connection** checks the address before you save. Adding a provider, changing its address, client ID or secret, or turning it on asks for your own password.
 
 New people get an account the first time they sign in this way, unless you turn that off in the provider settings. Someone who already has an account connects it under **Settings > Account**. A matching username never connects accounts by itself.
 
