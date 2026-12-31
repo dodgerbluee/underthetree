@@ -35,7 +35,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   form = this.blankUser();
   modal?: 'user' | 'provider';
   confirming?: 'delete' | 'disconnect' | 'remove-provider';
-  provider = { name: '', issuer: '', clientId: '', clientSecret: '', enabled: true, autoRegister: true };
+  provider = { name: '', issuer: '', clientId: '', clientSecret: '', current: '', enabled: true, autoRegister: true };
   tested = '';
   private timer?: ReturnType<typeof setInterval>;
 
@@ -73,14 +73,24 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
 
   setLevel(level: string) { this.level = level; return this.act(() => this.refreshLogs()); }
 
-  private blankUser() { return { displayName: '', username: '', email: '', password: '', admin: false, disabled: false }; }
+  private blankUser() { return { displayName: '', username: '', email: '', password: '', current: '', admin: false, disabled: false }; }
 
   get editingSelf() { return !!this.editing && this.editing.id === this.store.user?.id; }
+
+  /** Making an administrator or setting a password needs your own password. */
+  get needsPassword() { return this.form.admin && !this.editing?.admin || !!this.editing && !!this.form.password; }
+
+  /** So does deciding which provider signs people in. */
+  get providerNeedsPassword() {
+    const { login, provider } = this;
+    return !!login && (provider.enabled && !login.enabled || !!provider.clientSecret
+      || provider.issuer.trim() !== login.issuer || provider.clientId.trim() !== login.clientId);
+  }
 
   openUser(user?: Account) {
     this.error = '';
     this.editing = user;
-    this.form = user ? { displayName: user.displayName, username: user.username, email: user.email, password: '', admin: user.admin, disabled: user.disabled } : this.blankUser();
+    this.form = user ? { displayName: user.displayName, username: user.username, email: user.email, password: '', current: '', admin: user.admin, disabled: user.disabled } : this.blankUser();
     this.modal = 'user';
   }
 
@@ -122,7 +132,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     if (!login) return;
     this.error = '';
     this.tested = '';
-    this.provider = { name: login.name, issuer: login.issuer, clientId: login.clientId, clientSecret: '',
+    this.provider = { name: login.name, issuer: login.issuer, clientId: login.clientId, clientSecret: '', current: '',
       enabled: login.issuer ? login.enabled : true, autoRegister: login.autoRegister };
     this.modal = 'provider';
   }
@@ -146,7 +156,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   }
 
   removeProvider() {
-    return this.saveProvider({ name: '', issuer: '', clientId: '', clientSecret: '', enabled: false, autoRegister: true });
+    return this.saveProvider({ name: '', issuer: '', clientId: '', clientSecret: '', current: '', enabled: false, autoRegister: true });
   }
 
   async copy(text: string) {

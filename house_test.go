@@ -247,6 +247,195 @@ func TestManagingUsers(t *testing.T) {
 	request(t, h, "GET", "/api/lists", "", other, 401)
 }
 
+func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
+	hash, err := passwordHash("acting-admin-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const users, provider = "/api/admin/users", "/api/admin/login"
+	for name, change := range map[string]struct {
+		method, path, body string
+		done               int
+	}{
+		"create an administrator":  {"POST", users, `"username":"new","password":"a-new-password","admin":true`, 204},
+		"make an administrator":    {"PUT", users + "/2", `"username":"alex","admin":true`, 204},
+		"set a password in a form": {"PUT", users + "/2", `"username":"alex","password":"a-new-password"`, 204},
+		"set a password":           {"PUT", users + "/2/password", `"password":"a-new-password"`, 204},
+		"change provider address":  {"PUT", provider, `"revision":1,"issuer":"https://other.example.test","clientId":"client","clientSecret":"secret"`, 204},
+		"change provider client":   {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"other","clientSecret":"secret"`, 204},
+		"change provider secret":   {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"client","clientSecret":"other"`, 204},
+		// Nothing answers at this address, so the right password gets as far as that error.
+		"turn provider on": {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"client","enabled":true`, 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := testApp(t)
+			if _, err := a.db.Exec(`INSERT INTO users(id,username,password,instance_admin) VALUES (1,'owner',?,1),(2,'alex',?,0)`, hash, hash); err != nil {
+				t.Fatal(err)
+			}
+			secret, err := a.seal("secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.db.Exec(`INSERT INTO login_settings(id,oidc_enabled,issuer,client_id,client_secret) VALUES (1,0,'https://127.0.0.1:1','client',?)`, secret); err != nil {
+				t.Fatal(err)
+			}
+			h := a.handler(t.TempDir())
+			login := func(name string) *http.Cookie {
+				return sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"`+name+`","password":"acting-admin-password"}`, nil, 204))
+			}
+			owner := login("owner")
+			login("alex")
+			state := func() (all string) {
+				t.Helper()
+				if err := a.db.QueryRow(`SELECT (SELECT count(*) FROM sessions) || group_concat(username || instance_admin || disabled || COALESCE(password,''))
+					|| (SELECT revision || oidc_enabled || issuer || client_id || client_secret FROM login_settings) FROM users`).Scan(&all); err != nil {
+					t.Fatal(err)
+				}
+				return all
+			}
+			try := func(current string, status int, message string) {
+				t.Helper()
+				before := state()
+				w := request(t, h, change.method, change.path, "{"+change.body+current+"}", owner, status)
+				if !strings.Contains(w.Body.String(), message) {
+					t.Fatalf("got %s, want %q", w.Body, message)
+				}
+				if status != 204 && state() != before {
+					t.Fatal("a refused request changed something")
+				}
+			}
+			const right = `,"current":"acting-admin-password"`
+			try("", 400, "Enter your current password")
+			try(`,"current":"wrong-password"`, 400, "Incorrect current password")
+
+			for a.auth.attempts.allow(&a.auth.attempts.sessions, tokenHash(owner.Value), attemptsPerSession) {
+			}
+			// These are refused without hashing anything, which would wait here forever.
+			for range cap(passwordSlots) {
+				passwordSlots <- struct{}{}
+			}
+			try("", 400, "Enter your current password")
+			try(right, 429, "Too many attempts")
+			if _, err := a.db.Exec(`UPDATE users SET password=NULL WHERE id=1`); err != nil {
+				t.Fatal(err)
+			}
+			try(right, 403, "Ask another administrator")
+			for range cap(passwordSlots) {
+				<-passwordSlots
+			}
+
+			if _, err := a.db.Exec(`UPDATE users SET password=? WHERE id=1`, hash); err != nil {
+				t.Fatal(err)
+			}
+			a.auth.attempts = loginLimiter{}
+			before := state()
+			try(right, change.done, "")
+			if change.done == 204 && state() == before {
+				t.Fatal("the change was not saved")
+			}
+		})
+	}
+
+	// Ordinary accounts, demoting and disabling do not ask, nor does editing someone who is already an administrator.
+	a := testApp(t)
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password,instance_admin) VALUES (1,'owner',?,1),(2,'alex',?,1)`, hash, hash); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	owner := sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"owner","password":"acting-admin-password"}`, nil, 204))
+	request(t, h, "POST", users, `{"username":"new","password":"a-new-password"}`, owner, 204)
+	request(t, h, "PUT", users+"/2", `{"displayName":"Alex","username":"alex","admin":true}`, owner, 204)
+	request(t, h, "PUT", users+"/2", `{"username":"alex","admin":true,"disabled":true}`, owner, 204)
+	request(t, h, "PUT", users+"/2", `{"username":"alex"}`, owner, 204)
+
+	// Adding a provider asks. Renaming it, turning it off and removing it do not.
+	const added = `"issuer":"https://id.example.test","clientId":"client","clientSecret":"secret"`
+	request(t, h, "PUT", provider, `{"revision":0,`+added+`}`, owner, 400)
+	request(t, h, "PUT", provider, `{"revision":0,`+added+`,"current":"acting-admin-password"}`, owner, 204)
+	request(t, h, "PUT", provider, `{"revision":1,"name":"New name","issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
+	if _, err := a.db.Exec(`UPDATE login_settings SET oidc_enabled=1`); err != nil {
+		t.Fatal(err)
+	}
+	request(t, h, "PUT", provider, `{"revision":2,"issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
+	request(t, h, "PUT", provider, `{"revision":3}`, owner, 204)
+}
+
+func TestConfirmingIsLimitedPerSession(t *testing.T) {
+	a := testApp(t)
+	hash, err := passwordHash("confirming-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES (1,'alex',?)`, hash); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	login := func() *http.Cookie {
+		return sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"alex","password":"confirming-password"}`, nil, 204))
+	}
+	stolen, own := login(), login()
+	const profile, right = "/api/account/profile", `{"username":"alex","email":"alex@example.com","password":"confirming-password"}`
+	for range attemptsPerSession {
+		request(t, h, "PUT", profile, `{"username":"al","password":"wrong"}`, stolen, 400)
+	}
+	request(t, h, "PUT", profile, right, stolen, 429)
+	request(t, h, "DELETE", "/api/account/sso", `{"password":"confirming-password"}`, stolen, 429)
+
+	// Guesses at signing in do not count against an open session, nor the other way round.
+	login()
+	for a.auth.attempts.allow(&a.auth.attempts.accounts, "alex", attemptsPerAccount) {
+	}
+	for a.auth.attempts.allow(&a.auth.attempts.addresses, "192.0.2.1", attemptsPerAddress) {
+	}
+	request(t, h, "POST", "/api/auth/login", `{"username":"alex","password":"confirming-password"}`, nil, 429)
+	request(t, h, "PUT", profile, right, own, 204)
+
+	passwordsWaiting.Add(maxPasswordsWaiting)
+	defer passwordsWaiting.Add(-maxPasswordsWaiting)
+	request(t, h, "PUT", profile, `{"username":"al","password":"confirming-password"}`, own, 429)
+}
+
+func TestNothingToConfirmWith(t *testing.T) {
+	a := testApp(t)
+	if _, err := a.db.Exec(`INSERT INTO users(id,username,email) VALUES (1,'alex','alex@example.com');
+		INSERT INTO identities VALUES('https://id.example.test','one',1);
+		INSERT INTO login_settings(id,oidc_enabled,issuer,client_id,client_secret) VALUES (1,1,'https://id.example.test','client','');`); err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler(t.TempDir())
+	w := httptest.NewRecorder()
+	if err := a.newSession(w, httptest.NewRequest("GET", "/", nil), 1, -1); err != nil {
+		t.Fatal(err)
+	}
+	alex := sessionFrom(t, w)
+	for _, admin := range []bool{false, true} {
+		if _, err := a.db.Exec(`UPDATE users SET instance_admin=?`, admin); err != nil {
+			t.Fatal(err)
+		}
+		want := "Ask an administrator"
+		if admin {
+			want = "Ask another administrator"
+		}
+		for _, change := range [][3]string{
+			{"PUT", "/api/account/profile", `{"username":"al","email":"alex@example.com"}`},
+			{"PUT", "/api/account/profile", `{"username":"alex","email":"al@example.com"}`},
+			{"PUT", "/api/account/password", `{"current":"","password":"a-new-password"}`},
+			{"POST", "/api/auth/oidc/link", `{"password":""}`},
+			{"DELETE", "/api/account/sso", `{"password":""}`},
+		} {
+			if got := request(t, h, change[0], change[1], change[2], alex, 403).Body.String(); !strings.Contains(got, want) {
+				t.Fatalf("%s %s: got %s", change[0], change[1], got)
+			}
+		}
+	}
+	request(t, h, "PUT", "/api/account/profile", `{"displayName":"Alex R","username":"alex","email":"alex@example.com"}`, alex, 204)
+	var ok bool
+	if err := a.db.QueryRow(`SELECT username='alex' AND email='alex@example.com' AND display_name='Alex R' AND password IS NULL
+		AND EXISTS(SELECT 1 FROM identities) FROM users`).Scan(&ok); err != nil || !ok {
+		t.Fatalf("a refused request changed something, or the new name was not saved: %v", err)
+	}
+}
+
 func TestPagesAndHealth(t *testing.T) {
 	a := testApp(t)
 	root := t.TempDir()

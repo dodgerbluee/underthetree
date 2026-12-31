@@ -45,6 +45,11 @@ export class SettingsPage extends Page implements OnInit {
 
   get user() { return this.store.user; }
 
+  /** Without a password there is nothing to confirm changes with. */
+  get noPassword() {
+    return this.user?.admin ? 'Another administrator, or the reset command, can set a password for you.' : 'An administrator can set a password for you.';
+  }
+
   /** Changing how you sign in needs the password; changing your name does not. */
   get profileNeedsPassword() {
     const user = this.user;
