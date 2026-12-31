@@ -240,14 +240,21 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 			return
 		}
 		var setup bool
+		var connect map[string]string
 		if active == nil {
+			if p, err := a.pendingLink(r, s); err == nil {
+				connect = map[string]string{"username": p.username, "refusal": p.refusal()}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				serverError(w, err)
+				return
+			}
 			if err := a.db.QueryRowContext(r.Context(), `SELECT NOT EXISTS(SELECT 1 FROM users)`).Scan(&setup); err != nil {
 				serverError(w, err)
 				return
 			}
 		}
 		reply(w, 200, map[string]any{"user": active, "expiresAt": user.SessionExpires, "oidc": s.Enabled,
-			"providerName": s.Name, "setup": setup, "version": version, "sourceUrl": sourceURL})
+			"providerName": s.Name, "connect": connect, "setup": setup, "version": version, "sourceUrl": sourceURL})
 	})
 	mux.HandleFunc("POST /api/auth/login", a.loginPassword)
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -262,6 +269,8 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/auth/oidc", a.startOIDC)
 	mux.HandleFunc("POST /api/auth/oidc/link", a.startLink)
+	mux.HandleFunc("POST /api/auth/oidc/connect", a.finishConnect)
+	mux.HandleFunc("DELETE /api/auth/oidc/connect", a.cancelConnect)
 	mux.HandleFunc("GET "+oidcCallback, a.finishOIDC)
 }
 
@@ -521,10 +530,20 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			serverError(w, err)
 			return
 		}
+		slog.Info("Connected single sign-on", "username", linkUser.Username, "address", clientAddress(r))
 		http.Redirect(w, r, "/settings/account?link=ok", http.StatusSeeOther)
 		return
 	}
 	id, err := a.oidcAccount(ctx, s, identity.Issuer, identity.Subject, profile.Username)
+	if errors.Is(err, errAccountExists) {
+		if err := a.savePendingLink(w, r, id, s.Revision, identity.Issuer, identity.Subject); err != nil {
+			serverError(w, err)
+			return
+		}
+		// The page finds what is waiting through the session request.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errLoginSettingsChanged) {
 		reason = "no account here is linked to this sign-in, and new ones cannot be created"
 		redirectError()
@@ -563,6 +582,13 @@ func (a *app) linkIdentity(ctx context.Context, revision int64, session string, 
 	if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?`, session, userID, time.Now().Unix()).Scan(&active); err != nil {
 		return err
 	}
+	if err := attachIdentity(tx, userID, issuer, subject); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func attachIdentity(tx *sql.Tx, userID int64, issuer, subject string) error {
 	if _, err := tx.Exec(`INSERT INTO identities(issuer,subject,user_id) VALUES (?,?,?) ON CONFLICT(issuer,subject) DO NOTHING`, issuer, subject, userID); err != nil {
 		return err
 	}
@@ -573,12 +599,12 @@ func (a *app) linkIdentity(ctx context.Context, revision int64, session string, 
 	if owner != userID {
 		return errIdentityInUse
 	}
-	if _, err := tx.Exec(`DELETE FROM blocked_oidc_identities WHERE issuer=? AND subject=?`, issuer, subject); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := tx.Exec(`DELETE FROM blocked_oidc_identities WHERE issuer=? AND subject=?`, issuer, subject)
+	return err
 }
 
+// oidcAccount finds or creates the account for an SSO identity. If its username is taken by an
+// account it is not connected to, it returns that account with errAccountExists.
 func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject, preferred string) (int64, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -588,13 +614,6 @@ func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject,
 	if err := checkLoginRevision(tx, s.Revision); err != nil {
 		return 0, err
 	}
-	var blocked bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM blocked_oidc_identities WHERE issuer=? AND subject=?)`, issuer, subject).Scan(&blocked); err != nil {
-		return 0, err
-	}
-	if blocked {
-		return 0, sql.ErrNoRows
-	}
 	var id int64
 	err = tx.QueryRow(`SELECT user_id FROM identities WHERE issuer=? AND subject=?`, issuer, subject).Scan(&id)
 	if err == nil {
@@ -603,7 +622,19 @@ func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject,
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	if !s.AutoRegister {
+	preferred = strings.TrimSpace(preferred)
+	err = tx.QueryRow(`SELECT id FROM users WHERE username=?`, preferred).Scan(&id)
+	if err == nil {
+		return id, errAccountExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	var blocked bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM blocked_oidc_identities WHERE issuer=? AND subject=?)`, issuer, subject).Scan(&blocked); err != nil {
+		return 0, err
+	}
+	if blocked || !s.AutoRegister {
 		return 0, sql.ErrNoRows
 	}
 	if usernamePattern.MatchString(preferred) {

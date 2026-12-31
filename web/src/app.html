@@ -30,10 +30,22 @@
           <label>Password <input #setupPassword name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label>
           <button class="primary" [disabled]="busy">Create account</button>
         </form>
+      } @else if (session.connect; as waiting) {
+        <h1>Connect your account</h1>
+        <p class="muted login-help">An account named <strong>{{ waiting.username }}</strong> already exists. {{ waiting.refusal || 'Enter its password to connect it.' }}</p>
+        @if (error && !waiting.refusal) { <p class="message error" role="alert">{{ error }}</p> }
+        @if (!waiting.refusal) {
+          <form (submit)="$event.preventDefault(); connect(connectPassword.value)">
+            <input name="username" autocomplete="username" [value]="waiting.username" readonly hidden>
+            <label>Password <input #connectPassword name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+            <button class="primary" [disabled]="busy">{{ busy ? 'Connecting…' : 'Connect account' }}</button>
+          </form>
+        }
+        <button type="button" class="button secondary" [disabled]="busy" (click)="cancelConnect()">{{ waiting.refusal ? 'Back to sign in' : 'Cancel' }}</button>
       } @else {
         <h1>Sign in</h1>
       }
-      @if (!session.setup) {
+      @if (!session.setup && !session.connect) {
         @if (error) { <p class="message error" role="alert">{{ error }}</p> }
         <form (submit)="$event.preventDefault(); login(loginUser.value, loginPassword.value)">
           <label>Username <input #loginUser name="username" autocomplete="username" autocapitalize="none" required></label>
@@ -41,7 +53,7 @@
           <button class="primary" [disabled]="busy">Sign in</button>
         </form>
       }
-      @if (session.oidc) { <a class="button secondary" href="/api/auth/oidc">Continue with {{ session.providerName }}</a> }
+      @if (session.oidc && !session.connect) { <a class="button secondary" href="/api/auth/oidc">Continue with {{ session.providerName }}</a> }
     </section>
   } @else {
     @if (error) { <p class="message error" role="alert">{{ error }}</p> }

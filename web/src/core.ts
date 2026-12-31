@@ -10,6 +10,8 @@ export interface Account {
 
 export interface Session {
   user: Account | null; expiresAt: number; oidc: boolean; providerName: string; setup: boolean;
+  /** A first single sign-on waiting for the password of the account that has its username. */
+  connect: { username: string; refusal: string } | null;
   version: string; sourceUrl: string;
 }
 
