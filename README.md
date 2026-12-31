@@ -35,7 +35,7 @@ The client secret is encrypted with `secret.key`, a file created beside the data
 
 **Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. Someone who owns gift lists can be disabled but not deleted.
 
-Sign-in allows 12 attempts a minute from one address and 30 a minute for one account. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
+Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
 
 ## Import the spreadsheets
 
@@ -75,13 +75,13 @@ volumes:
   christmas-data:
 ```
 
-Named volumes and bind mounts both work at `/data`. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level volume. The app runs as user 10001. On start, the container gives that user ownership of everything in `/data`, so use a folder that holds nothing else.
+Named volumes and bind mounts both work at `/data`. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level volume. The app runs as user 10001. On start, the container gives that user ownership of everything in `/data`, so use a folder that holds nothing else. If the container is not allowed to do that, it keeps running as root and says so in its log. With `cap_drop: ALL`, add `user: "10001:10001"` and give the folder to that user yourself with `chown -R 10001:10001`.
 
 ## Back up and upgrade
 
 `/data` holds `christmas.db` and `secret.key`. Stop the container before copying the folder, or the copy may miss recent changes.
 
-An upgrade that changes the database first saves a copy beside it, such as `christmas.db.before-v2`. To go back, stop the app, delete `christmas.db`, `christmas.db-wal` and `christmas.db-shm`, rename the copy to `christmas.db`, and start the earlier version. You can delete the copy once you are happy with the upgrade.
+An upgrade that changes the database first saves a copy beside it, such as `christmas.db.before-v2`. To go back, stop the app, delete `christmas.db`, `christmas.db-wal` and `christmas.db-shm`, rename the copy to `christmas.db`, and start the earlier version. Delete the copy once you are happy with the upgrade, because one made from a version before 0.8 holds the single sign-on client secret unencrypted.
 
 Versions before accounts had their own admin page read `AUTH_MODE` and `OIDC_*` variables. They are imported once and can then be removed. If password sign-in was turned off, it is on again after upgrading.
 
