@@ -19,6 +19,8 @@ If an admin forgets their password, run `./christmas user THEIR_USERNAME` and ty
 
 SQLite data defaults to `christmas.db`. Set `DATA_DIR` to use a different directory or `DATABASE_PATH` to override the full file path. Set `ADDR` to change the listening address, or `WEB_DIR` to override the Angular build directory.
 
+Run `make check` before a pull request. It runs the same checks as GitHub Actions: formatting, `go vet`, the Go tests, the web unit tests, the build, and the main screens in a browser at phone and desktop size. The browser needs one install first: `cd web && npx playwright install chromium`. If port 8124 is taken, set `BROWSER_TEST_PORT`.
+
 ## Single sign-on
 
 Works with Authentik and other OpenID Connect providers. Usernames and passwords always keep working beside it, so a problem with the provider never locks everyone out.
