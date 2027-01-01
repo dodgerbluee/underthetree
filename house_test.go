@@ -264,11 +264,11 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 		"make an administrator":    {"PUT", users + "/2", `"username":"alex","admin":true`, 204},
 		"set a password in a form": {"PUT", users + "/2", `"username":"alex","password":"a-new-password"`, 204},
 		"set a password":           {"PUT", users + "/2/password", `"password":"a-new-password"`, 204},
-		"change provider address":  {"PUT", provider, `"revision":1,"issuer":"https://other.example.test","clientId":"client","clientSecret":"secret"`, 204},
-		"change provider client":   {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"other","clientSecret":"secret"`, 204},
-		"change provider secret":   {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"client","clientSecret":"other"`, 204},
+		"change provider address":  {"PUT", provider, `"revision":1,"name":"SSO","issuer":"https://other.example.test","clientId":"client","clientSecret":"secret"`, 204},
+		"change provider client":   {"PUT", provider, `"revision":1,"name":"SSO","issuer":"https://127.0.0.1:1","clientId":"other","clientSecret":"secret"`, 204},
+		"change provider secret":   {"PUT", provider, `"revision":1,"name":"SSO","issuer":"https://127.0.0.1:1","clientId":"client","clientSecret":"other"`, 204},
 		// Nothing answers at this address, so the right password gets as far as that error.
-		"turn provider on": {"PUT", provider, `"revision":1,"issuer":"https://127.0.0.1:1","clientId":"client","enabled":true`, 400},
+		"turn provider on": {"PUT", provider, `"revision":1,"name":"SSO","issuer":"https://127.0.0.1:1","clientId":"client","enabled":true`, 400},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := testApp(t)
@@ -352,14 +352,14 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 	request(t, h, "PUT", users+"/2", `{"username":"alex"}`, owner, 204)
 
 	// Adding a provider asks. Renaming it, turning it off and removing it do not.
-	const added = `"issuer":"https://id.example.test","clientId":"client","clientSecret":"secret"`
+	const added = `"name":"SSO","issuer":"https://id.example.test","clientId":"client","clientSecret":"secret"`
 	request(t, h, "PUT", provider, `{"revision":0,`+added+`}`, owner, 400)
 	request(t, h, "PUT", provider, `{"revision":0,`+added+`,"current":"acting-admin-password"}`, owner, 204)
 	request(t, h, "PUT", provider, `{"revision":1,"name":"New name","issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
 	if _, err := a.db.Exec(`UPDATE login_settings SET oidc_enabled=1`); err != nil {
 		t.Fatal(err)
 	}
-	request(t, h, "PUT", provider, `{"revision":2,"issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
+	request(t, h, "PUT", provider, `{"revision":2,"name":"SSO","issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
 	request(t, h, "PUT", provider, `{"revision":3}`, owner, 204)
 }
 

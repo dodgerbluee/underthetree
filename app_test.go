@@ -183,7 +183,7 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	bob := sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"bob","password":"test password 123"}`, nil, 204))
 	request(t, h, "GET", "/api/admin/login", "", bob, 403)
 	request(t, h, "PUT", "/api/admin/login", "{}", bob, 403)
-	request(t, h, "POST", "/api/admin/login/test", `{"issuer":"`+issuer+`"}`, local, 204)
+	request(t, h, "POST", "/api/admin/login/test", `{"issuer":"`+issuer+`"}`, local, 200)
 	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"enabled":true,"autoRegister":true,"name":"Family SSO","current":"1234567890",
   "issuer":"`+issuer+`","clientId":"test-client","clientSecret":"test-secret"}`, local, 204)
 	configured := request(t, h, "GET", "/api/admin/login", "", local, 200)
@@ -525,7 +525,9 @@ func TestUnlinkSSO(t *testing.T) {
 		t.Fatal(session.Body.String())
 	}
 	request(t, h, "DELETE", own, password, member, 404)
-	request(t, h, "DELETE", "/api/admin/users/1/sso", "", owner, 204)
+	// Your own is disconnected with your password, under Settings.
+	request(t, h, "DELETE", "/api/admin/users/1/sso", "", owner, 403)
+	request(t, h, "DELETE", own, password, owner, 204)
 	linked("3")
 }
 

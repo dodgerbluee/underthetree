@@ -41,24 +41,28 @@
     </div>
   </section>
   <section class="panel form-panel settings-panel">
-    <h2>Single sign-on</h2>
-    <div class="settings-row">
-      @if (login.issuer) {
-        <div><strong>{{ login.name }}</strong> <span class="badge" [class.good]="login.enabled">{{ login.enabled ? 'On' : 'Off' }}</span>
-          <p class="muted settings-help">{{ login.issuer }}</p></div>
+    <div class="settings-card-heading">
+      <h2>Single sign-on</h2>
+      @if (!login.issuer) { <button class="secondary" [disabled]="busy" (click)="openProvider()">Add provider</button> }
+    </div>
+    @if (login.issuer) {
+      <div class="settings-row">
+        <div><strong>{{ login.name }}</strong>
+          @if (login.hasSecret) { <span class="badge" [class.good]="login.enabled">{{ login.enabled ? 'On' : 'Off' }}</span> } @else { <span class="badge bad">Error</span> }
+          <p class="muted settings-help">{{ login.issuer }}<br>{{ !login.hasSecret ? 'Its client secret can’t be read any more. Press Edit and enter it again.'
+            : login.autoRegister ? 'New people get an account the first time they sign in' : 'New people need an account first' }}</p></div>
         <div class="actions">
-          <button class="secondary" [disabled]="busy" (click)="test(login.issuer)">Test</button>
+          <button class="secondary" [disabled]="busy" (click)="testSaved(login)">Test</button>
           <button class="secondary" [disabled]="busy" (click)="openProvider()">Edit</button>
           <button class="secondary" [disabled]="busy" (click)="confirming = 'remove-provider'">Remove</button>
         </div>
-      } @else {
-        <div><strong>No provider yet</strong><p class="muted settings-help">Works with Authentik and other OpenID Connect providers.</p></div>
-        <button class="secondary" [disabled]="busy" (click)="openProvider()">Add provider</button>
-      }
-    </div>
+      </div>
+    } @else {
+      <p class="muted provider-empty">Add an OpenID Connect provider, such as Authentik, Keycloak or Okta, so people can sign in with it.</p>
+    }
     <div class="settings-row">
-      <div><strong>Callback address</strong><p class="muted settings-help">Enter this at your provider: {{ login.callbackUrl }}</p></div>
-      <button class="secondary" (click)="copy(login.callbackUrl)">Copy address</button>
+      <div><strong>Callback address</strong><p class="muted settings-help">Enter it at your provider: {{ login.callbackUrl }}</p></div>
+      <button class="secondary" (click)="copy(login.callbackUrl)">Copy</button>
     </div>
   </section>
 } @else if (tab === 'logs') {
@@ -111,10 +115,10 @@
           <label class="check-field"><input type="checkbox" name="disabled" [(ngModel)]="form.disabled" [disabled]="editingSelf"> Disabled</label>
           <p class="muted settings-help">{{ editingSelf ? 'You cannot disable yourself or remove your own admin access.' : 'Signs them out and stops them signing in. Their lists are kept.' }}</p>
         </div>
-        @if (editing.hasOidc) {
+        @if (editing.hasOidc && !editingSelf) {
           <div class="settings-row">
             <div><strong>Single sign-on</strong> <span class="badge good">Connected</span>
-              @if (!editing.hasPassword) { <p class="muted settings-help">{{ editingSelf ? 'Another administrator can set your password before you disconnect it.' : 'Set a password before disconnecting it.' }}</p> }</div>
+              <p class="muted settings-help">{{ editing.hasPassword ? 'They can also sign in with their password' : 'Set a password first, or they can’t get in' }}</p></div>
             <button type="button" class="secondary" [disabled]="!editing.hasPassword" (click)="error = ''; confirming = 'disconnect'">Disconnect</button>
           </div>
         }
@@ -140,38 +144,76 @@
 }
 @if (confirming === 'disconnect' && editing; as user) {
   <confirm-modal [title]="'Disconnect single sign-on for ' + name(user) + '?'" action="Disconnect" [busy]="busy" [error]="error" (confirm)="disconnectUser(user)" (dismiss)="cancelConfirm()">
-    <p>They will sign in with their password. They can connect again under Settings > Account.</p>
+    <p>They are signed out and sign in with their password. They can connect again with that password. To keep someone out, disable the account instead.</p>
   </confirm-modal>
 }
 @if (confirming === 'remove-provider' && login) {
   <confirm-modal [title]="'Remove ' + login.name + '?'" action="Remove provider" [busy]="busy" [error]="error" (confirm)="removeProvider()" (dismiss)="cancelConfirm()">
-    <p>People without a password will not be able to sign in until you set one for them in Users. Accounts and gift lists are kept.</p>
+    <p>People who sign in with it need a password instead, which you can set in Users. Their accounts stay. To pause it, turn it off in Edit.</p>
   </confirm-modal>
 }
 @if (modal === 'provider' && login) {
-  <tracker-modal [title]="login.issuer ? 'Edit provider' : 'Add provider'" [busy]="busy" [error]="error" [watch]="provider" (dismiss)="close()">
+  <tracker-modal [title]="login.issuer ? 'Edit ' + login.name : 'Add provider'" description="A sign-in service that speaks OpenID Connect." size="wide"
+    [busy]="busy" [error]="error" [watch]="provider" (dismiss)="close()">
     <form (ngSubmit)="saveProvider()">
-      <div class="fields">
-        <label>Name <input name="providerName" [(ngModel)]="provider.name" maxlength="80" placeholder="Shown on the sign-in button"></label>
-        <label>Issuer address <input name="issuer" type="url" [(ngModel)]="provider.issuer" maxlength="2000" required></label>
-        <label>Client ID <input name="clientId" [(ngModel)]="provider.clientId" maxlength="1000" autocomplete="off" required></label>
-        <label>Client secret <input name="clientSecret" type="password" [(ngModel)]="provider.clientSecret" maxlength="4000" autocomplete="new-password"
-          [placeholder]="login.hasSecret ? 'Saved. Leave blank to keep it' : ''"></label>
+      <div class="provider-steps">
+        <section class="provider-step filled">
+          <div class="step-heading"><span class="step-number" aria-hidden="true">1</span>
+            <div><h3>Set up at your provider</h3><p class="muted">{{ login.issuer ? 'The app there needs this address' : 'Create an app there with this address' }}</p></div></div>
+          <callback-address [address]="login.callbackUrl" />
+          <div>
+            <label>Scopes <input name="scopes" [(ngModel)]="provider.scopes" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="scopes-help"></label>
+            <p class="muted settings-help" id="scopes-help">Separated by commas</p>
+          </div>
+        </section>
+        <section class="provider-step">
+          <div class="step-heading"><span class="step-number" aria-hidden="true">2</span>
+            <div><h3>Bring back from your provider</h3><p class="muted">It shows these once the app exists</p></div></div>
+          <div>
+            <label>Address <input name="issuer" type="url" [(ngModel)]="provider.issuer" (ngModelChange)="tested = undefined" maxlength="2000" required
+              placeholder="https://auth.example.com/application/o/gifts/" aria-describedby="issuer-help"></label>
+            <p class="muted settings-help" id="issuer-help">{{ login.issuer
+              ? 'The issuer URL. A new one needs the client secret again, and everyone connects again with their password.' : 'The issuer URL from your provider' }}</p>
+          </div>
+          <label>Client ID <input name="clientId" [(ngModel)]="provider.clientId" (ngModelChange)="tested = undefined" maxlength="1000" autocomplete="off" required></label>
+          <div>
+            <label>Client secret <input name="clientSecret" type="password" [(ngModel)]="provider.clientSecret" (ngModelChange)="tested = undefined" maxlength="4000" autocomplete="new-password"
+              [required]="!login.hasSecret" [attr.aria-describedby]="login.issuer ? 'secret-help' : null"></label>
+            @if (login.issuer) { <p class="muted settings-help" id="secret-help">{{ login.hasSecret ? 'Saved. Leave blank to keep it.' : 'The saved one can’t be read any more. Enter it again.' }}</p> }
+          </div>
+        </section>
       </div>
-      @if (login.hasSecret) { <p class="muted settings-help">Changing the address or client ID needs the secret again.</p> }
-      <label class="check-field"><input type="checkbox" name="enabled" [(ngModel)]="provider.enabled"> Offer it on the sign-in page</label>
-      <label class="check-field"><input type="checkbox" name="autoRegister" [(ngModel)]="provider.autoRegister"> Create an account the first time someone signs in with it</label>
-      @if (providerNeedsPassword) {
-        @if (store.user?.hasPassword) {
-          <label>Your current password <input name="current" type="password" autocomplete="current-password" [(ngModel)]="provider.current" maxlength="256" required></label>
-        } @else {
-          <p class="muted settings-help">Your account has no password to confirm this with. Ask another administrator to set one, or use the reset command.</p>
-        }
-      }
-      @if (tested) { <p class="message dialog-message" role="status">{{ tested }}</p> }
+      <section class="provider-step last">
+        <div class="step-heading"><span class="step-number" aria-hidden="true">3</span><h3>Finish here</h3></div>
+        <div class="fields">
+          <label>Name on the button <input name="providerName" [(ngModel)]="provider.name" maxlength="80" autocomplete="off" required placeholder="Home login"></label>
+          @if (!login.issuer || providerMoved) { <ng-container [ngTemplateOutlet]="confirmation" /> }
+        </div>
+        <div class="fields">
+          <label class="switch-field"><span>Create accounts <span class="muted" aria-hidden="true">Anyone your provider lets in gets an account</span></span>
+            <input type="checkbox" role="switch" name="autoRegister" [(ngModel)]="provider.autoRegister" aria-description="Anyone your provider lets in gets an account"></label>
+          <label class="switch-field"><span>On <span class="muted" aria-hidden="true">Show it on the sign-in page</span></span>
+            <input type="checkbox" role="switch" name="enabled" [(ngModel)]="provider.enabled" aria-description="Show it on the sign-in page"></label>
+        </div>
+        @if (login.issuer && providerNeedsPassword && !providerMoved) { <ng-container [ngTemplateOutlet]="confirmation" /> }
+        <ng-template #confirmation>
+          @if (store.user?.hasPassword) {
+            <div>
+              <label>Your current password <input name="current" type="password" autocomplete="current-password" [(ngModel)]="provider.current" maxlength="256" required
+                aria-describedby="current-help"></label>
+              <p class="muted settings-help" id="current-help">Needed to {{ passwordPurpose }}</p>
+            </div>
+          } @else {
+            <p class="muted settings-help">Your account has no password to confirm this with. Ask another administrator to set one, or use the reset command.</p>
+          }
+        </ng-template>
+      </section>
       <modal-actions>
-        <button type="button" class="ghost extra" [disabled]="!provider.issuer.trim()" (click)="test(provider.issuer.trim(), true)">Test connection</button>
-        <button class="primary">{{ busy ? 'Working…' : 'Save provider' }}</button>
+        <div class="extra provider-test">
+          <button type="button" class="secondary" [disabled]="!provider.issuer.trim()" (click)="testForm()">Test</button>
+          <span role="status" [class]="tested?.bad ? 'bad' : 'muted'">{{ tested?.text ?? 'Tries these settings without saving' }}</span>
+        </div>
+        <button class="primary">{{ busy && !tested ? 'Saving…' : login.issuer ? 'Save provider' : 'Add provider' }}</button>
       </modal-actions>
     </form>
   </tracker-modal>

@@ -24,16 +24,18 @@ SQLite data defaults to `christmas.db`. Set `DATA_DIR` to use a different direct
 Works with Authentik and other OpenID Connect providers. Usernames and passwords always keep working beside it, so a problem with the provider never locks everyone out.
 
 1. Set `PUBLIC_ORIGIN` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
-2. Open **Admin > Sign-in** and copy the callback address into a confidential OAuth2/OpenID provider. Enable the authorization code flow and the `openid` and `profile` scopes.
-3. Choose **Add provider** and enter its issuer address, client ID and client secret. **Test connection** checks the address before you save. Adding a provider, changing its address, client ID or secret, or turning it on asks for your own password.
+2. Open **Admin > Sign-in**, choose **Add provider** and copy the callback address into a confidential OAuth2/OpenID provider. Enable the authorization code flow and the `openid`, `profile` and `email` scopes, or change **Scopes** to what your provider offers. `openid` is always asked for. A provider that was set up before this field existed keeps `openid` and `profile`.
+3. Enter the provider's issuer address, client ID and client secret in the same window. **Test** checks all three without saving and without anyone signing in. It uses the saved secret only for the address and client ID it was saved with. Adding a provider, changing its address, client ID or secret, or turning it on asks for your own password.
 
-New people get an account the first time they sign in this way, unless you turn that off in the provider settings. If their username already exists here, the app asks for that account's password once and connects the two, whether or not new accounts are allowed. A matching username never connects accounts by itself. Someone already signed in can also connect under **Settings > Account**.
+New people need an account first, unless you turn on **Create accounts** for the provider. Then anyone it lets in gets an account the first time they sign in. Updating the app keeps the choice of a provider you already have. If their username already exists here, the app asks for that account's password once and connects the two, whether or not new accounts are allowed. A matching username never connects accounts by itself. Someone already signed in can also connect under **Settings > Account**.
 
 The client secret is encrypted with `secret.key`, a file created beside the database. If you lose that file, passwords still work and you enter the client secret again.
 
 ## Users and sign-in limits
 
 **Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Making someone an instance admin or setting their password asks for your own password. An admin without one needs another admin, or the reset command under [Run locally](#run-locally), to set it first. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. **Admin > Logs** lists sign-ins, changes and refused requests as they happen, without naming gifts. Someone who owns gift lists can be disabled but not deleted.
+
+For someone who uses single sign-on, **Disconnect** in the same window removes that connection and signs them out everywhere. They need a password first, and can connect again with it, so disable the account to keep someone out. Disconnect your own under **Settings > Account**.
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
 

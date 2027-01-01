@@ -124,7 +124,7 @@
     @case ('disconnect') {
       <tracker-modal [title]="'Disconnect ' + (store.session?.providerName || 'single sign-on') + '?'" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
         <form (ngSubmit)="disconnect()">
-          <p>You will sign in with your password. Connect again here before using single sign-on, or it may create a second account.</p>
+          <p>You will sign in with your username and password.</p>
           <label>Current password <input name="unlinkPassword" type="password" autocomplete="current-password" [(ngModel)]="password.current" required></label>
           <modal-actions><button class="danger" [disabled]="!password.current">{{ busy ? 'Working…' : 'Disconnect' }}</button></modal-actions>
         </form>
