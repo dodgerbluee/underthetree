@@ -41,6 +41,9 @@ type GiftDraft = Omit<GiftDetails, 'priceCents' | 'recipient'> & {
 interface CompareYear { year: number; gifts: Gift[]; rows: GiftRow[] }
 interface Comparison { id: number; recipient: string; years: CompareYear[] }
 
+/** How many changes the server sends at a time. */
+const historyPage = 100;
+
 class GiftChanges {
   status: GiftStatus | '' = '';
   giver = '';
@@ -115,6 +118,7 @@ export class Workspace extends Page implements OnInit {
   openedBundle?: GiftRow;
   pendingMerge?: PendingMerge;
   historyEvents?: GiftEvent[];
+  olderHistory = false;
   draft?: GiftDraft;
   deleting?: Gift;
   draggedRecipient?: number;
@@ -694,8 +698,17 @@ export class Workspace extends Page implements OnInit {
     this.groupMenuOpen = false;
     this.returnTarget = trigger;
     this.historyEvents = [];
+    this.olderHistory = false;
+    return this.showOlderHistory(list);
+  }
+
+  showOlderHistory(list: GiftList) {
     return this.act(async () => {
-      this.historyEvents = await api<GiftEvent[]>('/lists/' + list.id + '/history');
+      const last = this.historyEvents?.at(-1);
+      const page = await api<GiftEvent[]>('/lists/' + list.id + '/history' + (last ? '?before=' + last.id : ''));
+      if (!this.historyEvents) return;
+      this.historyEvents.push(...page);
+      this.olderHistory = page.length === historyPage;
     });
   }
 

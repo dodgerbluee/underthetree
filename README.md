@@ -118,7 +118,7 @@ The **Christmas Checklist** tab opens your personal checklist for the selected y
 
 ## Gift history
 
-Open the group dropdown and choose **Gift history** to see the latest 100 gift changes for that group and year. Everyone with access to the list can see the recipient, gift names, action, username, and time. History begins when this version is installed. It includes merges, separations, reordering, additions, edits, bulk changes, moves between lists, and deletions. Gift names remain in history after deletion.
+Open the group dropdown and choose **Gift history** to see the gift changes for that group and year, newest first. Everyone with access to the list can see the recipient, gift names, action, username, and time. History begins when this version is installed. It includes merges, separations, reordering, additions, edits, bulk changes, moves between lists, and deletions. Gift names remain in history after deletion.
 
 ## License
 

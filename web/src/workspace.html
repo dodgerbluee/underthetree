@@ -77,7 +77,8 @@
             </button>
           </li>
         } @empty {
-          @if (!busy && !error) { <li class="task-empty">Nothing on this list yet. Choose Add task to start. Yearly tasks start fresh each Christmas. One-time tasks stay in {{ checklistYear }}.</li> }
+          @if (busy) { <li class="task-empty"><span role="status">Loading…</span></li> }
+          @else if (!error) { <li class="task-empty">Nothing on this list yet. Choose Add task to start. Yearly tasks start fresh each Christmas. One-time tasks stay in {{ checklistYear }}.</li> }
         }
       </ul>
     </div>
@@ -257,7 +258,7 @@
           }
           @if (historyEvents; as events) {
             <tracker-modal title="Gift history" [returnTo]="returnTarget" [busy]="busy" [error]="error" (dismiss)="closeHistory()">
-              <p class="muted">{{ active.group }} · {{ active.year }} · Last 100 changes</p>
+              <p class="muted">{{ active.group }} · {{ active.year }} · Newest first</p>
               <ol class="gift-history">
                 @for (entry of events; track entry.id) {
                   <li>
@@ -269,6 +270,7 @@
                   @if (!error) { <li>{{ busy ? 'Loading history…' : 'No changes recorded yet.' }}</li> }
                 }
               </ol>
+              @if (olderHistory) { <button class="secondary" type="button" (click)="showOlderHistory(active)">{{ busy ? 'Loading…' : 'Show older changes' }}</button> }
             </tracker-modal>
           }
           @if (sharing) {
