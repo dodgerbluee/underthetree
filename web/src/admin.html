@@ -211,7 +211,7 @@
       <modal-actions>
         <div class="extra provider-test">
           <button type="button" class="secondary" [disabled]="!provider.issuer.trim()" (click)="testForm()">Test</button>
-          <span role="status" [class]="tested?.bad ? 'bad' : 'muted'">{{ tested?.text ?? 'Tries these settings without saving' }}</span>
+          <span role="status" [class]="tested?.bad ? 'bad' : 'muted'">@if (tested?.good) {<span class="badge good">{{ tested?.text }}</span>} @else {{{ tested?.text ?? 'Tries these settings without saving' }}}</span>
         </div>
         <button class="primary">{{ busy && !tested ? 'Saving…' : chosen ? 'Save provider' : 'Add provider' }}</button>
       </modal-actions>

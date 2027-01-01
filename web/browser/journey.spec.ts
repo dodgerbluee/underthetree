@@ -63,6 +63,9 @@ test('an administrator keeps several sign-in providers', async ({ page }, { proj
   await page.getByRole('button', { name: `Edit ${names[1]}` }).click();
   const edit = page.getByRole('dialog', { name: `Edit ${names[1]}` });
   await edit.getByLabel('Name on the button').fill(names[0]);
+  await page.route('**/admin/providers/test', (route) => route.fulfill({ json: { works: true, reason: '' } }));
+  await edit.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(edit.locator('.badge.good')).toHaveText('It works');
   await edit.getByRole('button', { name: 'Save provider' }).click();
   await expect(edit.getByRole('alert')).toContainText('already has that name');
   await edit.getByRole('button', { name: 'Cancel' }).click();
