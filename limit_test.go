@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -69,7 +70,60 @@ func TestPasswordHashingIsCapped(t *testing.T) {
 		<-passwordSlots
 	}
 	done.Wait()
+	if passwordsWaiting.Load() != 0 {
+		t.Errorf("%d are still counted as waiting", passwordsWaiting.Load())
+	}
 	if !a.allowPasswordAttempt(httptest.NewRequest("POST", "/", nil), "robin") {
 		t.Error("sign-in stayed blocked after the queue emptied")
 	}
+}
+
+// 80 people sign in at once, each from their own address, so only the queue can refuse them.
+func TestBurstOfSignInsIsRefusedNotQueued(t *testing.T) {
+	a := testApp(t)
+	h := a.handler(t.TempDir())
+	hash, err := passwordHash(memberPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO users(username,password,instance_admin) VALUES ('robin',?,1)`, hash); err != nil {
+		t.Fatal(err)
+	}
+	for range cap(passwordSlots) {
+		passwordSlots <- struct{}{}
+	}
+	const people = 80
+	start, codes := make(chan struct{}), make(chan int, people)
+	for i := range people {
+		go func() {
+			<-start
+			r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(fmt.Sprintf(`{"username":"person%d","password":"%s"}`, i, memberPassword)))
+			r.RemoteAddr = fmt.Sprintf("198.51.%d.1:1", i)
+			r.Header.Set("Origin", "https://gifts.test")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			codes <- w.Code
+		}()
+	}
+	close(start)
+	// With every slot taken, all but the queue must be answered at once.
+	for i := range people - maxPasswordsWaiting {
+		select {
+		case code := <-codes:
+			if code != 429 {
+				t.Errorf("a refused sign-in got %d", code)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d were refused; %d are waiting", i, people-maxPasswordsWaiting, passwordsWaiting.Load())
+		}
+	}
+	for range cap(passwordSlots) {
+		<-passwordSlots
+	}
+	for range maxPasswordsWaiting {
+		if code := <-codes; code != 401 {
+			t.Errorf("a waiting sign-in got %d", code)
+		}
+	}
+	request(t, h, "POST", "/api/auth/login", `{"username":"robin","password":"`+memberPassword+`"}`, nil, 204)
 }

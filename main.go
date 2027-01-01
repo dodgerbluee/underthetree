@@ -163,6 +163,10 @@ func problem(w http.ResponseWriter, status int, message string) {
 }
 
 func serverError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errPasswordsBusy) {
+		problem(w, 429, "Too many people are signing in right now. Try again in a minute.")
+		return
+	}
 	slog.Error("Request failed", "error", err)
 	problem(w, 500, "Something went wrong")
 }

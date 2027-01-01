@@ -117,18 +117,21 @@ func passwordHash(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	digest := passwordDigest(password, salt)
+	digest, err := passwordDigest(password, salt)
+	if err != nil {
+		return "", err
+	}
 	return base64.RawStdEncoding.EncodeToString(append(salt, digest...)), nil
 }
 
-func validPassword(password, hash string) bool {
+func validPassword(password, hash string) (bool, error) {
 	data, _ := base64.RawStdEncoding.DecodeString(hash)
 	configured := len(data) == 48
 	if !configured {
 		data = make([]byte, 48)
 	}
-	digest := passwordDigest(password, data[:16])
-	return subtle.ConstantTimeCompare(digest, data[16:]) == 1 && configured
+	digest, err := passwordDigest(password, data[:16])
+	return err == nil && subtle.ConstantTimeCompare(digest, data[16:]) == 1 && configured, err
 }
 
 func (a *app) cookie(w http.ResponseWriter, name, value string, age int) {
@@ -314,7 +317,12 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if !validPassword(input.Password, hash.String) || err != nil {
+	valid, busy := validPassword(input.Password, hash.String)
+	if busy != nil {
+		serverError(w, busy)
+		return
+	}
+	if !valid || err != nil {
 		// Not the username: people sometimes type their password there.
 		slog.Warn("Sign-in failed", "address", clientAddress(r))
 		problem(w, 401, "Incorrect username or password")
