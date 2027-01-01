@@ -24,6 +24,12 @@ import (
 const sessionCookie = "gift_session"
 const loginCookie = "gift_oidc"
 
+// A session ends after this long without use, and after 7 days at most.
+const sessionIdle = 12 * time.Hour
+
+// How stale the recorded last use may get. Writing it on every request would be wasteful.
+const sessionUseEvery = 5 * time.Minute
+
 var errLoginSettingsChanged = errors.New("sign-in settings changed")
 var errAccountDisabled = errors.New("account is disabled")
 var errIdentityInUse = errors.New("SSO identity belongs to another account")
@@ -161,8 +167,16 @@ func (a *app) currentUser(r *http.Request) (account, error) {
 	if err != nil {
 		return user, sql.ErrNoRows
 	}
-	err = a.db.QueryRowContext(r.Context(), `SELECT `+accountColumns+`, expires FROM sessions JOIN users ON users.id=sessions.user_id
-  WHERE token=? AND expires>? AND NOT disabled`, tokenHash(cookie.Value), time.Now().Unix()).Scan(append(user.fields(), &user.SessionExpires)...)
+	token, now := tokenHash(cookie.Value), time.Now()
+	var used int64
+	err = a.db.QueryRowContext(r.Context(), `SELECT `+accountColumns+`, expires, used FROM sessions JOIN users ON users.id=sessions.user_id
+  WHERE token=? AND expires>? AND used>? AND NOT disabled`, token, now.Unix(), now.Add(-sessionIdle).Unix()).Scan(append(user.fields(), &user.SessionExpires, &used)...)
+	// The log page refreshes by itself, which is not someone using the app.
+	if err == nil && used <= now.Add(-sessionUseEvery).Unix() && r.URL.Path != "/api/admin/logs" {
+		if _, err := a.db.ExecContext(r.Context(), `UPDATE sessions SET used=? WHERE token=?`, now.Unix(), token); err != nil {
+			slog.Warn("Could not record that a session was used", "error", err)
+		}
+	}
 	return user, err
 }
 
@@ -206,11 +220,11 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 		oldToken = tokenHash(old.Value)
 	}
 	now := time.Now()
-	if _, err := tx.Exec(`DELETE FROM sessions WHERE expires<=? OR token=?`, now.Unix(), oldToken); err != nil {
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE expires<=? OR used<=? OR token=?`, now.Unix(), now.Add(-sessionIdle).Unix(), oldToken); err != nil {
 		return err
 	}
 	age := 7 * 24 * time.Hour
-	if _, err := tx.Exec(`INSERT INTO sessions VALUES (?,?,?)`, tokenHash(token), id, now.Add(age).Unix()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO sessions(token,user_id,expires,used) VALUES (?,?,?,?)`, tokenHash(token), id, now.Add(age).Unix(), now.Unix()); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE users SET last_login=?, instance_admin=instance_admin OR NOT EXISTS(SELECT 1 FROM users WHERE instance_admin) WHERE id=?`, now.Unix(), id); err != nil {

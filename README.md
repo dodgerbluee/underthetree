@@ -39,6 +39,8 @@ For someone who uses single sign-on, **Disconnect** in the same window removes t
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
 
+A sign-in ends after 12 hours without use, and after 7 days at most.
+
 Confirming your current password while signed in allows 10 attempts a minute on each device, counted separately from sign-ins. An account without a password cannot change its username or email until an administrator sets one.
 
 ## Import the spreadsheets

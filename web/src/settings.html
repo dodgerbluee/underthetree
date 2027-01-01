@@ -63,7 +63,7 @@
           </div>
         }
         <div class="settings-row">
-          <div><strong>This device</strong><p class="muted settings-help">Signed in until {{ (store.session?.expiresAt ?? 0) * 1000 | date:'EEEE, MMMM d, h:mm a' }}.</p></div>
+          <div><strong>This device</strong><p class="muted settings-help">Signed in until {{ (store.session?.expiresAt ?? 0) * 1000 | date:'EEEE, MMMM d, h:mm a' }}, or until 12 hours go by without use.</p></div>
           <button class="secondary" [disabled]="busy" (click)="signOut()">Sign out</button>
         </div>
       </section>

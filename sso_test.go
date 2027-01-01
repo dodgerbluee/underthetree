@@ -23,7 +23,7 @@ func TestScopesUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Back to how version 3 left it.
-		if _, err := db.Exec(`ALTER TABLE login_settings DROP COLUMN scopes; DELETE FROM goose_db_version WHERE version_id=4`); err != nil {
+		if _, err := db.Exec(`ALTER TABLE login_settings DROP COLUMN scopes; ALTER TABLE sessions DROP COLUMN used; DELETE FROM goose_db_version WHERE version_id>=4`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`INSERT INTO login_settings(id,oidc_enabled,provider_name,issuer,client_id) VALUES (1,1,'Kept',?,'client')`, issuer); err != nil {
@@ -38,7 +38,7 @@ func TestScopesUpgrade(t *testing.T) {
 		if err != nil || s.Scopes != want || s.AutoRegister != (issuer != "") || s.Name != "Kept" || !s.Enabled {
 			t.Fatalf("upgrade with issuer %q: %+v %v", issuer, s, err)
 		}
-		if copies, _ := filepath.Glob(path + ".before-v4"); len(copies) != 1 {
+		if copies, _ := filepath.Glob(path + ".before-v*"); len(copies) != 1 {
 			t.Fatal("no copy was made before upgrading")
 		}
 	}
