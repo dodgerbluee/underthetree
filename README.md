@@ -83,7 +83,7 @@ volumes:
 
 Earlier versions called this variable `PUBLIC_ORIGIN`. That name still works, so an existing stack needs no change.
 
-Named volumes and bind mounts both work at `/data`. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level volume. The app runs as user 10001. On start, the container gives that user ownership of everything in `/data`, so use a folder that holds nothing else. If the container is not allowed to do that, it keeps running as root and says so in its log. With `cap_drop: ALL`, add `user: "10001:10001"` and give the folder to that user yourself with `chown -R 10001:10001`.
+Named volumes and bind mounts both work at `/data`. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level volume. The app runs as user 10001. On start, the container gives that user the folder itself, if it cannot write there yet, and the files the app makes: the database, its copies and `secret.key`. Anything else in the folder keeps its owner. If the container is not allowed to do that, it keeps running as root and says so in its log. With `cap_drop: ALL`, add `user: "10001:10001"` and give the folder and those files to that user yourself.
 
 ## Back up and upgrade
 
