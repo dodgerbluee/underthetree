@@ -2,12 +2,13 @@ import { ChangeDetectionStrategy, Component, OnInit } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { AccountMenu } from './account-menu';
 import { Page, RequestError, api } from './core';
+import { UiIcon } from './icon';
 import { ToastList } from './ui';
 
 @Component({
   selector: 'gift-tracker',
   changeDetection: ChangeDetectionStrategy.Eager,
-  imports: [RouterLink, RouterLinkActive, RouterOutlet, AccountMenu, ToastList],
+  imports: [RouterLink, RouterLinkActive, RouterOutlet, AccountMenu, ToastList, UiIcon],
   templateUrl: './app.html'
 })
 export class App extends Page implements OnInit {

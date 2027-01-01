@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -44,8 +45,9 @@ func openDatabase(path string) (*sql.DB, error) {
 		Scheme: "file",
 		Path:   absolute,
 		RawQuery: url.Values{"_pragma": {
-			"busy_timeout(5000)",
+			"busy_timeout(10000)",
 			"journal_mode(WAL)",
+			"synchronous(NORMAL)",
 			"foreign_keys(ON)",
 			"secure_delete(ON)",
 		}}.Encode(),
@@ -119,10 +121,31 @@ func backup(ctx context.Context, db *sql.DB, target string) error {
 	if err := os.Chmod(partial, 0600); err != nil {
 		return err
 	}
+	if err := checkCopy(ctx, partial); err != nil {
+		return fmt.Errorf("the copy is not usable: %w", errors.Join(err, os.Remove(partial)))
+	}
 	if err := os.Rename(partial, target); err != nil {
 		return err
 	}
 	slog.Info("Backed up the database before upgrading it", "file", target)
+	return nil
+}
+
+// checkCopy reads a finished copy from start to end, so a damaged one never becomes the backup.
+func checkCopy(ctx context.Context, path string) error {
+	source := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	copied, err := sql.Open("sqlite", source.String())
+	if err != nil {
+		return err
+	}
+	defer copied.Close()
+	var result string
+	if err := copied.QueryRowContext(ctx, `PRAGMA integrity_check(1)`).Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return errors.New(result)
+	}
 	return nil
 }
 

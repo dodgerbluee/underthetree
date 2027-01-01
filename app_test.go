@@ -42,6 +42,9 @@ func request(t *testing.T, h http.Handler, method, path, body string, cookie *ht
 	r.Header.Set("Origin", "https://gifts.test")
 	if cookie != nil {
 		r.AddCookie(cookie)
+		if method != "GET" { // Pages send it only with changes.
+			r.Header.Set("X-CSRF-Token", csrfToken(cookie.Value))
+		}
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

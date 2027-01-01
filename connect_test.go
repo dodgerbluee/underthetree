@@ -140,6 +140,11 @@ func (c *connectTest) send(b *http.Client, method, path, body string, status int
 	c.Helper()
 	r, _ := http.NewRequest(method, c.url+path, strings.NewReader(body))
 	r.Header.Set("Origin", c.url)
+	for _, cookie := range b.Jar.Cookies(r.URL) {
+		if cookie.Name == sessionCookie && method != "GET" {
+			r.Header.Set("X-CSRF-Token", csrfToken(cookie.Value))
+		}
+	}
 	w, err := b.Do(r)
 	if err != nil {
 		c.Fatal(err)
@@ -431,7 +436,7 @@ func TestPendingLinksUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back to how version 2 left it.
-	if _, err := db.Exec(`DROP TRIGGER drop_pending_links; DROP TABLE pending_links; ALTER TABLE login_settings DROP COLUMN scopes; DELETE FROM goose_db_version WHERE version_id>=3;
+	if _, err := db.Exec(`DROP TRIGGER drop_pending_links; DROP TABLE pending_links; ALTER TABLE login_settings DROP COLUMN scopes; ALTER TABLE sessions DROP COLUMN used; DELETE FROM goose_db_version WHERE version_id>=3;
 		INSERT INTO users(id,username,password) VALUES (1,'owner','hash'); INSERT INTO identities VALUES ('https://id.example.test','one',1);`); err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +450,7 @@ func TestPendingLinksUpgrade(t *testing.T) {
 		AND NOT EXISTS(SELECT 1 FROM pending_links) FROM users`).Scan(&ok); err != nil || !ok {
 		t.Fatalf("upgrade: %v", err)
 	}
-	if copies, _ := filepath.Glob(path + ".before-v4"); len(copies) != 1 {
+	if copies, _ := filepath.Glob(path + ".before-v*"); len(copies) != 1 {
 		t.Fatal("no copy was made before upgrading")
 	}
 }

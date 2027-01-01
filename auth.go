@@ -24,6 +24,12 @@ import (
 const sessionCookie = "gift_session"
 const loginCookie = "gift_oidc"
 
+// A session ends after this long without use, and after 7 days at most.
+const sessionIdle = 12 * time.Hour
+
+// How stale the recorded last use may get. Writing it on every request would be wasteful.
+const sessionUseEvery = 5 * time.Minute
+
 var errLoginSettingsChanged = errors.New("sign-in settings changed")
 var errAccountDisabled = errors.New("account is disabled")
 var errIdentityInUse = errors.New("SSO identity belongs to another account")
@@ -35,14 +41,21 @@ type authConfig struct {
 }
 
 func (a *app) configureAuth(ctx context.Context) error {
-	a.auth.origin = strings.TrimRight(env("PUBLIC_ORIGIN", "http://127.0.0.1:8080"), "/")
+	// PUBLIC_ORIGIN is the name that earlier versions used.
+	name := "PUBLIC_URL"
+	address := env(name, "")
+	if address == "" {
+		name = "PUBLIC_ORIGIN"
+		address = env(name, "http://127.0.0.1:8080")
+	}
+	a.auth.origin = strings.TrimRight(address, "/")
 	origin, err := url.Parse(a.auth.origin)
 	if err != nil || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
-		return errors.New("PUBLIC_ORIGIN must be an origin such as https://gifts.example.com")
+		return errors.New(name + " must be an address without a path, such as https://gifts.example.com")
 	}
 	a.auth.secure = origin.Scheme == "https"
 	if !a.auth.secure && !(origin.Scheme == "http" && (origin.Hostname() == "localhost" || origin.Hostname() == "127.0.0.1" || origin.Hostname() == "::1")) {
-		return errors.New("PUBLIC_ORIGIN must use HTTPS outside localhost")
+		return errors.New(name + " must use HTTPS outside localhost")
 	}
 	if err := a.migrateLegacyAuth(ctx); err != nil {
 		return err
@@ -102,6 +115,23 @@ func tokenHash(token string) string {
 	return base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
+// csrfToken is what a page must send with every change. The page cannot read the session
+// cookie, so it has to ask for this, which another site cannot do.
+func csrfToken(session string) string {
+	return tokenHash("csrf " + session)
+}
+
+// csrfAllowed checks a change for that token. Signing in goes without, because the page may
+// not have a session yet or may hold one that ended.
+func csrfAllowed(r *http.Request) bool {
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/auth/login", "POST /api/auth/setup", "POST /api/auth/oidc/connect", "DELETE /api/auth/oidc/connect":
+		return true
+	}
+	session, err := r.Cookie(sessionCookie)
+	return err != nil || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(csrfToken(session.Value))) == 1
+}
+
 func passwordLengthAllowed(password string) bool {
 	return len(password) <= 256 && utf8.RuneCountInString(password) >= 10
 }
@@ -111,18 +141,21 @@ func passwordHash(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	digest := passwordDigest(password, salt)
+	digest, err := passwordDigest(password, salt)
+	if err != nil {
+		return "", err
+	}
 	return base64.RawStdEncoding.EncodeToString(append(salt, digest...)), nil
 }
 
-func validPassword(password, hash string) bool {
+func validPassword(password, hash string) (bool, error) {
 	data, _ := base64.RawStdEncoding.DecodeString(hash)
 	configured := len(data) == 48
 	if !configured {
 		data = make([]byte, 48)
 	}
-	digest := passwordDigest(password, data[:16])
-	return subtle.ConstantTimeCompare(digest, data[16:]) == 1 && configured
+	digest, err := passwordDigest(password, data[:16])
+	return err == nil && subtle.ConstantTimeCompare(digest, data[16:]) == 1 && configured, err
 }
 
 func (a *app) cookie(w http.ResponseWriter, name, value string, age int) {
@@ -161,8 +194,16 @@ func (a *app) currentUser(r *http.Request) (account, error) {
 	if err != nil {
 		return user, sql.ErrNoRows
 	}
-	err = a.db.QueryRowContext(r.Context(), `SELECT `+accountColumns+`, expires FROM sessions JOIN users ON users.id=sessions.user_id
-  WHERE token=? AND expires>? AND NOT disabled`, tokenHash(cookie.Value), time.Now().Unix()).Scan(append(user.fields(), &user.SessionExpires)...)
+	token, now := tokenHash(cookie.Value), time.Now()
+	var used int64
+	err = a.db.QueryRowContext(r.Context(), `SELECT `+accountColumns+`, expires, used FROM sessions JOIN users ON users.id=sessions.user_id
+  WHERE token=? AND expires>? AND used>? AND NOT disabled`, token, now.Unix(), now.Add(-sessionIdle).Unix()).Scan(append(user.fields(), &user.SessionExpires, &used)...)
+	// The log page refreshes by itself, which is not someone using the app.
+	if err == nil && used <= now.Add(-sessionUseEvery).Unix() && r.URL.Path != "/api/admin/logs" {
+		if _, err := a.db.ExecContext(r.Context(), `UPDATE sessions SET used=? WHERE token=?`, now.Unix(), token); err != nil {
+			slog.Warn("Could not record that a session was used", "error", err)
+		}
+	}
 	return user, err
 }
 
@@ -206,11 +247,11 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 		oldToken = tokenHash(old.Value)
 	}
 	now := time.Now()
-	if _, err := tx.Exec(`DELETE FROM sessions WHERE expires<=? OR token=?`, now.Unix(), oldToken); err != nil {
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE expires<=? OR used<=? OR token=?`, now.Unix(), now.Add(-sessionIdle).Unix(), oldToken); err != nil {
 		return err
 	}
 	age := 7 * 24 * time.Hour
-	if _, err := tx.Exec(`INSERT INTO sessions VALUES (?,?,?)`, tokenHash(token), id, now.Add(age).Unix()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO sessions(token,user_id,expires,used) VALUES (?,?,?,?)`, tokenHash(token), id, now.Add(age).Unix(), now.Unix()); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE users SET last_login=?, instance_admin=instance_admin OR NOT EXISTS(SELECT 1 FROM users WHERE instance_admin) WHERE id=?`, now.Unix(), id); err != nil {
@@ -228,8 +269,12 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/auth/session", func(w http.ResponseWriter, r *http.Request) {
 		user, err := a.currentUser(r)
 		var active *account
+		csrf := ""
 		if err == nil {
 			active = &user
+			if cookie, err := r.Cookie(sessionCookie); err == nil {
+				csrf = csrfToken(cookie.Value)
+			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			serverError(w, err)
 			return
@@ -254,7 +299,7 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 			}
 		}
 		reply(w, 200, map[string]any{"user": active, "expiresAt": user.SessionExpires, "oidc": s.Enabled,
-			"providerName": s.Name, "connect": connect, "setup": setup, "version": version, "sourceUrl": sourceURL})
+			"providerName": s.Name, "connect": connect, "setup": setup, "version": version, "sourceUrl": sourceURL, "csrfToken": csrf})
 	})
 	mux.HandleFunc("POST /api/auth/login", a.loginPassword)
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -300,7 +345,12 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if !validPassword(input.Password, hash.String) || err != nil {
+	valid, busy := validPassword(input.Password, hash.String)
+	if busy != nil {
+		serverError(w, busy)
+		return
+	}
+	if !valid || err != nil {
 		// Not the username: people sometimes type their password there.
 		slog.Warn("Sign-in failed", "address", clientAddress(r))
 		problem(w, 401, "Incorrect username or password")

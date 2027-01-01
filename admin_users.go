@@ -13,6 +13,15 @@ func (a *app) listAdminUsers(w http.ResponseWriter, r *http.Request, _ account) 
 	result(w, users, err)
 }
 
+const lastAdminMessage = "Someone has to stay an administrator. Reload the page and try again."
+
+// adminRemains is checked after a change and before it is committed. Nobody can remove their
+// own role, but two administrators could remove each other's at the same moment.
+func adminRemains(tx *sql.Tx) (remains bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE instance_admin AND NOT disabled)`).Scan(&remains)
+	return remains, err
+}
+
 func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor account) {
 	id, ok := pathID(w, r, "user")
 	if !ok {
@@ -45,7 +54,6 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 		problem(w, 409, "The username changed. Refresh the users list before deleting it.")
 		return
 	}
-	// Whoever is asking stays an administrator, so the last one can never be deleted.
 	if actor.ID == id {
 		problem(w, 403, "You cannot delete your own account.")
 		return
@@ -63,9 +71,23 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 		serverError(w, err)
 		return
 	}
+	if _, err := tx.Exec(`DELETE FROM users WHERE id=?`, id); err != nil {
+		serverError(w, err)
+		return
+	}
+	if remains, err := adminRemains(tx); err != nil {
+		serverError(w, err)
+		return
+	} else if !remains {
+		problem(w, 409, lastAdminMessage)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		serverError(w, err)
+		return
+	}
 	slog.Info("User deleted", "username", username)
-	_, err = tx.Exec(`DELETE FROM users WHERE id=?`, id)
-	finish(w, tx, err)
+	w.WriteHeader(204)
 }
 
 // resetUserPassword sets a user's password and signs them out everywhere. It also gives other SSO-only accounts a password.
@@ -201,6 +223,13 @@ func (a *app) updateAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 	}
 	if err != nil {
 		serverError(w, err)
+		return
+	}
+	if remains, err := adminRemains(tx); err != nil {
+		serverError(w, err)
+		return
+	} else if !remains {
+		problem(w, 409, lastAdminMessage)
 		return
 	}
 	if hash.Valid || input.Disabled != before.Disabled || input.Admin != before.Admin {

@@ -4,17 +4,23 @@
     <a [routerLink]="['/settings', item.id]" routerLinkActive ariaCurrentWhenActive="page">{{ item.label }}</a>
   }
 </nav>
-@if (error && !modal) { <p class="message error" role="alert">{{ error }}</p> }
+@if (error && !modal && tab !== 'gifts') { <p class="message error" role="alert">{{ error }}</p> }
 @if (user; as user) {
   @switch (tab) {
     @case ('gifts') {
       <section class="panel form-panel settings-panel">
         <h2>Prices</h2>
         <div class="settings-row">
-          <div><strong>Sales tax</strong>
-            <p class="muted settings-help">{{ store.taxRatePpm === null ? 'Set your rate to use Add tax when entering a price.' : (store.taxRatePpm / 10000 | number:'1.0-4') + '% is added when you choose Add tax.' }}</p>
+          <div><label for="tax-rate">Sales tax</label>
+            <p class="muted settings-help" id="tax-help">Your rate, for <strong>Add tax</strong> when you enter a price. Leave it empty if you do not need it.</p>
+            @if (error) { <p class="field-error" id="tax-error" role="alert">{{ error }}</p> }
           </div>
-          <button class="secondary" [disabled]="busy" (click)="open('tax')">{{ store.taxRatePpm === null ? 'Set rate' : 'Change rate' }}</button>
+          <span class="unit-field">
+            <input #rate id="tax-rate" type="number" inputmode="decimal" min="0" max="100" step="0.0001" [value]="taxRate"
+              [attr.aria-describedby]="error ? 'tax-error' : 'tax-help'" [attr.aria-invalid]="!!error"
+              (change)="saveTax(rate)" (keydown.enter)="rate.blur()" (keydown.escape)="resetTax(rate)">
+            <span aria-hidden="true">%</span>
+          </span>
         </div>
       </section>
     }
@@ -63,21 +69,29 @@
           </div>
         }
         <div class="settings-row">
-          <div><strong>This device</strong><p class="muted settings-help">Signed in until {{ (store.session?.expiresAt ?? 0) * 1000 | date:'EEEE, MMMM d, h:mm a' }}.</p></div>
+          <div><strong>This device</strong><p class="muted settings-help">Signed in until {{ (store.session?.expiresAt ?? 0) * 1000 | date:'EEEE, MMMM d, h:mm a' }}, or until 12 hours go by without use.</p></div>
           <button class="secondary" [disabled]="busy" (click)="signOut()">Sign out</button>
+        </div>
+      </section>
+    }
+    @case ('data') {
+      <section class="panel form-panel settings-panel">
+        <h2>Your data</h2>
+        <div class="settings-row">
+          <div><strong>Export</strong>
+            <p class="muted settings-help">One file with your profile, your gift lists and their history, and your checklist. Lists that others share with you are left out.</p></div>
+          <button class="secondary" [disabled]="busy" (click)="exportData()">Export data</button>
+        </div>
+        <div class="settings-row">
+          <div><strong>Delete account</strong>
+            <p class="muted settings-help">{{ deletion ? deletion.refusal || 'Removes your account, your checklist and your settings. This cannot be undone.' : busy ? 'Loading…' : 'Could not check whether you can delete it.' }}</p></div>
+          @if (!deletion && !busy) { <button class="secondary" (click)="loadDeletion()">Retry</button> }
+          @else { <button class="secondary" [disabled]="busy || !deletion || !!deletion.refusal" (click)="open('delete')">Delete account</button> }
         </div>
       </section>
     }
   }
   @switch (modal) {
-    @case ('tax') {
-      <tracker-modal title="Sales tax" size="compact" [busy]="busy" [error]="error" [watch]="tax" (dismiss)="close()">
-        <form (ngSubmit)="saveTax()">
-          <label>Rate (%) <input name="taxRate" type="number" inputmode="decimal" min="0" max="100" step="0.0001" [(ngModel)]="tax.rate"></label>
-          <modal-actions><button class="primary">{{ busy ? 'Saving…' : 'Save rate' }}</button></modal-actions>
-        </form>
-      </tracker-modal>
-    }
     @case ('profile') {
       <tracker-modal title="Edit profile" [busy]="busy" [error]="error" [watch]="profile" (dismiss)="close()">
         <form (ngSubmit)="saveProfile()">
@@ -93,12 +107,13 @@
       </tracker-modal>
     }
     @case ('avatar') {
-      <tracker-modal title="Change picture" size="compact" description="The middle of the image is used." [busy]="busy" [error]="error" [watch]="avatar.name" (dismiss)="close()">
+      <tracker-modal title="Change picture" size="compact" [busy]="busy" [error]="error" [watch]="[avatar.name, avatar.crop]" (dismiss)="close()">
         <form (ngSubmit)="saveAvatar()">
           <label>Image <input type="file" accept="image/*" (change)="chooseAvatar($event)"></label>
+          @if (avatar.image; as image) { <picture-crop [image]="image" [(crop)]="avatar.crop" /> }
           <modal-actions>
             @if (user.hasAvatar) { <button class="ghost extra" type="button" (click)="removeAvatar()">Remove picture</button> }
-            <button class="primary" [disabled]="!avatar.file">{{ busy ? 'Saving…' : 'Save picture' }}</button>
+            <button class="primary" [disabled]="!avatar.image">{{ busy ? 'Saving…' : 'Save picture' }}</button>
           </modal-actions>
         </form>
       </tracker-modal>
@@ -127,6 +142,15 @@
           <p>You will sign in with your username and password.</p>
           <label>Current password <input name="unlinkPassword" type="password" autocomplete="current-password" [(ngModel)]="password.current" required></label>
           <modal-actions><button class="danger" [disabled]="!password.current">{{ busy ? 'Working…' : 'Disconnect' }}</button></modal-actions>
+        </form>
+      </tracker-modal>
+    }
+    @case ('delete') {
+      <tracker-modal title="Delete your account?" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
+        <form (ngSubmit)="deleteAccount()">
+          <p>Your account, checklist and settings are removed, and you lose access to lists shared with you. Gifts you added to other people's lists stay. This cannot be undone.</p>
+          <label>Current password <input name="deletePassword" type="password" autocomplete="current-password" [(ngModel)]="password.current" required></label>
+          <modal-actions><button class="danger" [disabled]="!password.current">{{ busy ? 'Deleting…' : 'Delete account' }}</button></modal-actions>
         </form>
       </tracker-modal>
     }

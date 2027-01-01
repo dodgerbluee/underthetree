@@ -19,7 +19,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +36,11 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: npm --prefix web ci
+      - run: npm --prefix web test
       - run: npm --prefix web run build
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: npm --prefix web run test:browser
 
   # Fails when a pull request adds a dependency with a known serious vulnerability.
   # Ones that are already there show up as Dependabot alerts instead.

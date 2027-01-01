@@ -73,10 +73,20 @@ func (a *app) scrub(ctx context.Context) error {
 	if err := a.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&done); err != nil || done > 0 {
 		return err
 	}
-	for _, statement := range []string{`VACUUM`, `PRAGMA user_version=1`, `PRAGMA wal_checkpoint(TRUNCATE)`} {
-		if _, err := a.db.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("clear old secrets from the database: %w", err)
-		}
+	if _, err := a.db.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("clear old secrets from the database: %w", err)
+	}
+	// A checkpoint that another connection blocks is reported in its answer, not as an error.
+	var busy, pages, moved int
+	if err := a.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &pages, &moved); err != nil {
+		return fmt.Errorf("clear old secrets from the database log: %w", err)
+	}
+	if busy != 0 {
+		return errors.New("clear old secrets from the database log: the database is in use")
+	}
+	// Last, so that anything that failed above is tried again at the next start.
+	if _, err := a.db.ExecContext(ctx, `PRAGMA user_version=1`); err != nil {
+		return fmt.Errorf("record that old secrets were cleared: %w", err)
 	}
 	return nil
 }

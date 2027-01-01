@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"hash/maphash"
 	"net"
 	"net/http"
@@ -96,20 +97,30 @@ func (a *app) allowConfirmation(r *http.Request) bool {
 }
 
 // Each password takes 64 MB to hash, so a burst of sign-ins could use up the server's
-// memory. A few run at once and a short queue waits.
+// memory. A few run at once, a short queue waits and the rest are refused.
 const maxPasswordsWaiting = 20
+
+var errPasswordsBusy = errors.New("too many passwords are being checked")
 
 var (
 	passwordSlots    = make(chan struct{}, 3)
 	passwordsWaiting atomic.Int32
 )
 
-func passwordDigest(password string, salt []byte) []byte {
-	passwordsWaiting.Add(1)
-	passwordSlots <- struct{}{}
-	passwordsWaiting.Add(-1)
+func passwordDigest(password string, salt []byte) ([]byte, error) {
+	select {
+	case passwordSlots <- struct{}{}:
+	default:
+		// Counted before it is compared, so a burst cannot slip past together.
+		if passwordsWaiting.Add(1) > maxPasswordsWaiting {
+			passwordsWaiting.Add(-1)
+			return nil, errPasswordsBusy
+		}
+		passwordSlots <- struct{}{}
+		passwordsWaiting.Add(-1)
+	}
 	defer func() { <-passwordSlots }()
-	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
+	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32), nil
 }
 
 func local(ip netip.Addr) bool {

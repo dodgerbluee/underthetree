@@ -149,7 +149,12 @@ func (a *app) confirmAccountPassword(w http.ResponseWriter, r *http.Request, use
 		serverError(w, err)
 		return "", false
 	}
-	if !validPassword(password, stored.String) {
+	valid, err := validPassword(password, stored.String)
+	if err != nil {
+		serverError(w, err)
+		return "", false
+	}
+	if !valid {
 		problem(w, 400, "Incorrect current password.")
 		return "", false
 	}

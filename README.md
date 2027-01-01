@@ -19,11 +19,13 @@ If an admin forgets their password, run `./christmas user THEIR_USERNAME` and ty
 
 SQLite data defaults to `christmas.db`. Set `DATA_DIR` to use a different directory or `DATABASE_PATH` to override the full file path. Set `ADDR` to change the listening address, or `WEB_DIR` to override the Angular build directory.
 
+Run `make check` before a pull request. It runs the same checks as GitHub Actions: formatting, `go vet`, the Go tests, the web unit tests, the build, and the main screens in a browser at phone and desktop size. The browser needs one install first: `cd web && npx playwright install chromium`. If port 8124 is taken, set `BROWSER_TEST_PORT`.
+
 ## Single sign-on
 
 Works with Authentik and other OpenID Connect providers. Usernames and passwords always keep working beside it, so a problem with the provider never locks everyone out.
 
-1. Set `PUBLIC_ORIGIN` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
+1. Set `PUBLIC_URL` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
 2. Open **Admin > Sign-in**, choose **Add provider** and copy the callback address into a confidential OAuth2/OpenID provider. Enable the authorization code flow and the `openid`, `profile` and `email` scopes, or change **Scopes** to what your provider offers. `openid` is always asked for. A provider that was set up before this field existed keeps `openid` and `profile`.
 3. Enter the provider's issuer address, client ID and client secret in the same window. **Test** checks all three without saving and without anyone signing in. It uses the saved secret only for the address and client ID it was saved with. Adding a provider, changing its address, client ID or secret, or turning it on asks for your own password.
 
@@ -38,6 +40,8 @@ The client secret is encrypted with `secret.key`, a file created beside the data
 For someone who uses single sign-on, **Disconnect** in the same window removes that connection and signs them out everywhere. They need a password first, and can connect again with it, so disable the account to keep someone out. Disconnect your own under **Settings > Account**.
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
+
+A sign-in ends after 12 hours without use, and after 7 days at most.
 
 Confirming your current password while signed in allows 10 attempts a minute on each device, counted separately from sign-ins. An account without a password cannot change its username or email until an administrator sets one.
 
@@ -61,7 +65,7 @@ GitHub Actions publishes `linux/amd64` and `linux/arm64` images to `ghcr.io/dodg
 
 The release number is built into the image and shown in the account menu. It comes from `VERSION`. If that version is already released, the build uses the next patch number, so edit `VERSION` only for a minor or major release.
 
-Set the stack's `PUBLIC_ORIGIN` to your HTTPS app URL and point your reverse proxy at the Docker host on port 8080.
+Set the stack's `PUBLIC_URL` to your HTTPS app URL and point your reverse proxy at the Docker host on port 8080.
 
 ```yaml
 services:
@@ -71,7 +75,7 @@ services:
     ports:
       - "8080:8080"
     environment:
-      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN to your HTTPS URL}"
+      PUBLIC_URL: "${PUBLIC_URL:?Set PUBLIC_URL to your HTTPS URL}"
     volumes:
       - christmas-data:/data
 
@@ -79,7 +83,9 @@ volumes:
   christmas-data:
 ```
 
-Named volumes and bind mounts both work at `/data`. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level volume. The app runs as user 10001. On start, the container gives that user ownership of everything in `/data`, so use a folder that holds nothing else. If the container is not allowed to do that, it keeps running as root and says so in its log. With `cap_drop: ALL`, add `user: "10001:10001"` and give the folder to that user yourself with `chown -R 10001:10001`.
+Earlier versions called this variable `PUBLIC_ORIGIN`. That name still works, so an existing stack needs no change.
+
+Named volumes and bind mounts both work at `/data`. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level volume. The app runs as user 10001. On start, the container gives that user the folder itself, if it cannot write there yet, and the files the app makes: the database, its copies and `secret.key`. Anything else in the folder keeps its owner. If the container is not allowed to do that, it keeps running as root and says so in its log. With `cap_drop: ALL`, add `user: "10001:10001"` and give the folder and those files to that user yourself.
 
 ## Back up and upgrade
 
@@ -90,6 +96,10 @@ An upgrade that changes the database first saves a copy beside it, such as `chri
 Versions before accounts had their own admin page read `AUTH_MODE` and `OIDC_*` variables. They are imported once and can then be removed. If password sign-in was turned off, it is on again after upgrading.
 
 Keep the same volume when upgrading to retain users, gift lists, and sign-in settings. To import Excel, mount the file read-only into a one-off container alongside the same data volume and pass the container path to the `import` command.
+
+## Your data
+
+**Settings > Your data** exports your profile, your gift lists with their history, and your checklist as one JSON file. Lists that others share with you are left out, so the file never tells you what someone else plans to give. You can also delete your account there, unless you own gift lists or are the only administrator. An administrator can disable an account with gift lists instead, which keeps them.
 
 ## Sales tax
 
@@ -114,7 +124,7 @@ The **Christmas Checklist** tab opens your personal checklist for the selected y
 
 ## Gift history
 
-Open the group dropdown and choose **Gift history** to see the latest 100 gift changes for that group and year. Everyone with access to the list can see the recipient, gift names, action, username, and time. History begins when this version is installed. It includes merges, separations, reordering, additions, edits, bulk changes, moves between lists, and deletions. Gift names remain in history after deletion.
+Open the group dropdown and choose **Gift history** to see the gift changes for that group and year, newest first. Everyone with access to the list can see the recipient, gift names, action, username, and time. History begins when this version is installed. It includes merges, separations, reordering, additions, edits, bulk changes, moves between lists, and deletions. Gift names remain in history after deletion.
 
 ## License
 

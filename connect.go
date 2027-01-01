@@ -108,7 +108,12 @@ func (a *app) finishConnect(w http.ResponseWriter, r *http.Request) {
 		problem(w, 429, "Too many attempts. Try again in a minute.")
 		return
 	}
-	if !validPassword(input.Password, p.password) {
+	valid, err := validPassword(input.Password, p.password)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if !valid {
 		slog.Warn("Sign-in failed", "address", clientAddress(r))
 		problem(w, 401, "Incorrect password.")
 		return
