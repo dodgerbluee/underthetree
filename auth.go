@@ -30,7 +30,7 @@ const sessionIdle = 12 * time.Hour
 // How stale the recorded last use may get. Writing it on every request would be wasteful.
 const sessionUseEvery = 5 * time.Minute
 
-var errLoginSettingsChanged = errors.New("sign-in settings changed")
+var errProviderChanged = errors.New("single sign-on provider changed")
 var errAccountDisabled = errors.New("account is disabled")
 var errIdentityInUse = errors.New("SSO identity belongs to another account")
 
@@ -60,7 +60,7 @@ func (a *app) configureAuth(ctx context.Context) error {
 	if err := a.migrateLegacyAuth(ctx); err != nil {
 		return err
 	}
-	if err := a.sealStoredSecret(ctx); err != nil {
+	if err := a.sealStoredSecrets(ctx); err != nil {
 		return err
 	}
 	_, err = a.db.ExecContext(ctx, `UPDATE users SET instance_admin=1
@@ -95,7 +95,7 @@ func discoverProvider(ctx context.Context, issuer string) (*oidc.Provider, error
 	return provider, nil
 }
 
-func (a *app) oauthConfig(s loginSettings, provider *oidc.Provider) oauth2.Config {
+func (a *app) oauthConfig(s loginProvider, provider *oidc.Provider) oauth2.Config {
 	return oauth2.Config{
 		ClientID: s.ClientID, ClientSecret: s.Secret, Endpoint: provider.Endpoint(),
 		RedirectURL: a.auth.origin + oidcCallback, Scopes: strings.Split(s.Scopes, ","),
@@ -174,12 +174,14 @@ type account struct {
 	Disabled    bool   `json:"disabled"`
 	Created     *int64 `json:"created"`
 	LastLogin   *int64 `json:"lastLogin"`
+	// Connections is filled in for the signed-in user and for Admin > Users.
+	Connections []connection `json:"connections"`
 	// SessionExpires is set only for the account making the request.
 	SessionExpires int64 `json:"-"`
 }
 
 const accountColumns = `users.id, username, instance_admin, password IS NOT NULL,
-  EXISTS(SELECT 1 FROM identities WHERE user_id=users.id), display_name, email,
+  EXISTS(SELECT 1 FROM ` + currentConnections + ` WHERE c.user_id=users.id), display_name, email,
   EXISTS(SELECT 1 FROM account_preferences WHERE user_id=users.id AND avatar IS NOT NULL),
   disabled, created, last_login`
 
@@ -207,21 +209,8 @@ func (a *app) currentUser(r *http.Request) (account, error) {
 	return user, err
 }
 
-func checkLoginRevision(tx *sql.Tx, expected int64) error {
-	if expected < 0 {
-		return nil
-	}
-	var current int64
-	if err := tx.QueryRow(`SELECT COALESCE((SELECT revision FROM login_settings WHERE id=1),0)`).Scan(&current); err != nil {
-		return err
-	}
-	if current != expected {
-		return errLoginSettingsChanged
-	}
-	return nil
-}
-
-func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision int64) error {
+// newSession signs someone in. With is the provider that vouched for them, or nil for a password.
+func (a *app) newSession(w http.ResponseWriter, r *http.Request, id int64, with *loginProvider) error {
 	token, err := randomToken()
 	if err != nil {
 		return err
@@ -231,8 +220,20 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 		return err
 	}
 	defer tx.Rollback()
-	if err := checkLoginRevision(tx, revision); err != nil {
-		return err
+	now := time.Now()
+	if with != nil {
+		if err := checkProviderUnchanged(tx, with.ID, with.Revision); err != nil {
+			return err
+		}
+		// An administrator may have disconnected it since it was looked up.
+		var user int64
+		err := tx.QueryRow(`UPDATE sso_connections SET last_used=? WHERE provider_id=? AND user_id=? AND issuer=? RETURNING user_id`, now.Unix(), with.ID, id, with.Issuer).Scan(&user)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errProviderChanged
+		}
+		if err != nil {
+			return err
+		}
 	}
 	var disabled bool
 	var username string
@@ -246,7 +247,6 @@ func (a *app) newSession(w http.ResponseWriter, r *http.Request, id, revision in
 	if old, err := r.Cookie(sessionCookie); err == nil {
 		oldToken = tokenHash(old.Value)
 	}
-	now := time.Now()
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE expires<=? OR used<=? OR token=?`, now.Unix(), now.Add(-sessionIdle).Unix(), oldToken); err != nil {
 		return err
 	}
@@ -279,15 +279,29 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 			serverError(w, err)
 			return
 		}
-		s, err := a.settings(r.Context())
+		type button struct {
+			ID         int64  `json:"id"`
+			Identifier string `json:"identifier"`
+			Name       string `json:"name"`
+		}
+		rows, err := a.db.QueryContext(r.Context(), `SELECT id,identifier,name FROM sso_providers WHERE enabled ORDER BY id`)
+		providers, err := collect(rows, err, func(row *sql.Rows, p *button) error { return row.Scan(&p.ID, &p.Identifier, &p.Name) })
 		if err != nil {
 			serverError(w, err)
 			return
 		}
+		if active != nil {
+			connections, err := a.connections(r.Context(), user.ID)
+			if err != nil {
+				serverError(w, err)
+				return
+			}
+			user.Connections = append([]connection{}, connections[user.ID]...)
+		}
 		var setup bool
 		var connect map[string]string
 		if active == nil {
-			if p, err := a.pendingLink(r, s); err == nil {
+			if p, err := a.pendingLink(r); err == nil {
 				connect = map[string]string{"username": p.username, "refusal": p.refusal()}
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				serverError(w, err)
@@ -298,8 +312,8 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 				return
 			}
 		}
-		reply(w, 200, map[string]any{"user": active, "expiresAt": user.SessionExpires, "oidc": s.Enabled,
-			"providerName": s.Name, "connect": connect, "setup": setup, "version": version, "sourceUrl": sourceURL, "csrfToken": csrf})
+		reply(w, 200, map[string]any{"user": active, "expiresAt": user.SessionExpires, "providers": providers,
+			"connect": connect, "setup": setup, "version": version, "sourceUrl": sourceURL, "csrfToken": csrf})
 	})
 	mux.HandleFunc("POST /api/auth/login", a.loginPassword)
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -320,11 +334,6 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 }
 
 func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
-	s, err := a.settings(r.Context())
-	if err != nil {
-		serverError(w, err)
-		return
-	}
 	var input struct{ Username, Password string }
 	if !decode(w, r, &input) {
 		return
@@ -340,7 +349,7 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	var id int64
 	var hash sql.NullString
-	err = a.db.QueryRowContext(r.Context(), `SELECT id,password FROM users WHERE username=?`, input.Username).Scan(&id, &hash)
+	err := a.db.QueryRowContext(r.Context(), `SELECT id,password FROM users WHERE username=?`, input.Username).Scan(&id, &hash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		serverError(w, err)
 		return
@@ -356,10 +365,7 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 		problem(w, 401, "Incorrect username or password")
 		return
 	}
-	if err := a.newSession(w, r, id, s.Revision); errors.Is(err, errLoginSettingsChanged) {
-		problem(w, 409, "Sign-in settings changed. Reload and try again.")
-		return
-	} else if errors.Is(err, errAccountDisabled) {
+	if err := a.newSession(w, r, id, nil); errors.Is(err, errAccountDisabled) {
 		problem(w, 403, "This account is disabled. Ask an administrator.")
 		return
 	} else if err != nil {
@@ -371,13 +377,13 @@ func (a *app) loginPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) startOIDC(w http.ResponseWriter, r *http.Request) {
-	s, err := a.settings(r.Context())
-	if err != nil {
-		serverError(w, err)
+	s, err := a.startedProvider(r.Context(), r.URL.Query().Get("provider"))
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "That way to sign in is turned off or was removed.")
 		return
 	}
-	if !s.Enabled {
-		problem(w, 404, "Single sign-on is turned off")
+	if err != nil {
+		serverError(w, err)
 		return
 	}
 	destination, err := a.oidcDestination(w, r, s, "")
@@ -390,15 +396,6 @@ func (a *app) startOIDC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
-	s, err := a.settings(r.Context())
-	if err != nil {
-		serverError(w, err)
-		return
-	}
-	if !s.Enabled {
-		problem(w, 404, "Account linking is disabled")
-		return
-	}
 	user, err := a.currentUser(r)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(w, 401, "Sign in to continue")
@@ -408,8 +405,17 @@ func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	var input struct{ Password string }
+	var input struct{ Provider, Password string }
 	if !decode(w, r, &input) {
+		return
+	}
+	s, err := a.startedProvider(r.Context(), input.Provider)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "That provider is turned off or was removed.")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
 		return
 	}
 	if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
@@ -426,6 +432,10 @@ func (a *app) startLink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) unlinkOwnSSO(w http.ResponseWriter, r *http.Request, user account) {
+	provider, ok := pathID(w, r, "provider")
+	if !ok {
+		return
+	}
 	var input struct{ Password string }
 	if !decode(w, r, &input) {
 		return
@@ -433,40 +443,48 @@ func (a *app) unlinkOwnSSO(w http.ResponseWriter, r *http.Request, user account)
 	if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
 		return
 	}
-	a.unlinkSSO(w, r, user)
+	a.unlinkSSO(w, r, user, provider)
 }
 
-// unlinkSSO removes your own SSO identities, provided you can still sign in with a password.
-func (a *app) unlinkSSO(w http.ResponseWriter, r *http.Request, user account) {
-	res, err := a.db.ExecContext(r.Context(), `DELETE FROM identities WHERE user_id=?
-  AND EXISTS(SELECT 1 FROM users WHERE id=? AND password IS NOT NULL)`, user.ID, user.ID)
+const notConnected = "This account is not connected to that provider."
+
+// unlinkSSO removes your own connection to one provider, provided you can still sign in with a password.
+func (a *app) unlinkSSO(w http.ResponseWriter, r *http.Request, user account, provider int64) {
+	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	removed, err := res.RowsAffected()
+	defer tx.Rollback()
+	var name string
+	var hasPassword bool
+	err = tx.QueryRow(`SELECT p.name,(SELECT password IS NOT NULL FROM users WHERE id=c.user_id) FROM `+currentConnections+`
+  WHERE c.user_id=? AND p.id=?`, user.ID, provider).Scan(&name, &hasPassword)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, notConnected)
+		return
+	}
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	if removed > 0 {
-		slog.Info("Disconnected single sign-on", "username", user.Username, "by", user.Username)
-		w.WriteHeader(204)
+	if !hasPassword {
+		problem(w, 409, "This account has no password, so it cannot be disconnected.")
 		return
 	}
-	var linked bool
-	if err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM identities WHERE user_id=?)`, user.ID).Scan(&linked); err != nil {
+	if _, err := tx.Exec(`DELETE FROM sso_connections WHERE user_id=? AND provider_id=?`, user.ID, provider); err != nil {
 		serverError(w, err)
 		return
 	}
-	if linked {
-		problem(w, 409, "SSO is the only way this account can sign in, so it cannot be unlinked.")
+	if err := tx.Commit(); err != nil {
+		serverError(w, err)
 		return
 	}
-	problem(w, 404, "This account has no linked SSO sign-in.")
+	slog.Info("Disconnected single sign-on", "username", user.Username, "provider", name, "by", user.Username)
+	w.WriteHeader(204)
 }
 
-func (a *app) oidcDestination(w http.ResponseWriter, r *http.Request, s loginSettings, session string) (string, error) {
+func (a *app) oidcDestination(w http.ResponseWriter, r *http.Request, s loginProvider, session string) (string, error) {
 	provider, err := discoverProvider(r.Context(), s.Issuer)
 	if err != nil {
 		return "", err
@@ -484,7 +502,7 @@ func (a *app) oidcDestination(w http.ResponseWriter, r *http.Request, s loginSet
 	if err != nil {
 		return "", err
 	}
-	a.cookie(w, loginCookie, strings.Join([]string{state, nonce, verifier, session, strconv.FormatInt(s.Revision, 10)}, "."), 600)
+	a.cookie(w, loginCookie, strings.Join([]string{state, nonce, verifier, session, strconv.FormatInt(s.ID, 10), strconv.FormatInt(s.Revision, 10)}, "."), 600)
 	options := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
 	if session != "" {
 		options = append(options, oauth2.SetAuthURLParam("prompt", "login"))
@@ -493,15 +511,6 @@ func (a *app) oidcDestination(w http.ResponseWriter, r *http.Request, s loginSet
 }
 
 func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
-	s, err := a.settings(r.Context())
-	if err != nil {
-		serverError(w, err)
-		return
-	}
-	if !s.Enabled {
-		problem(w, 404, "Single sign-on is turned off")
-		return
-	}
 	failure := "/?signin=failed"
 	reason := "the reply did not match the request"
 	redirectError := func() {
@@ -516,8 +525,15 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	parts := strings.Split(cookie.Value, ".")
 	state, code := r.URL.Query().Get("state"), r.URL.Query().Get("code")
-	if len(parts) != 5 || parts[4] != strconv.FormatInt(s.Revision, 10) || state == "" || code == "" || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(state)) != 1 {
+	if len(parts) != 6 || state == "" || code == "" || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(state)) != 1 {
 		redirectError()
+		return
+	}
+	// All providers answer here. The cookie says which one was asked, and only that one counts.
+	asked, _ := strconv.ParseInt(parts[4], 10, 64)
+	s, err := a.provider(r.Context(), asked)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		serverError(w, err)
 		return
 	}
 	var linkUser account
@@ -533,6 +549,17 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			redirectError()
 			return
 		}
+	}
+	if !s.Enabled || parts[5] != strconv.FormatInt(s.Revision, 10) {
+		reason = "the provider was changed, turned off or removed"
+		redirectError()
+		return
+	}
+	// Some providers say who they are (RFC 9207), so a code from another one is never sent on.
+	if from := r.URL.Query().Get("iss"); from != "" && from != s.Issuer {
+		reason = "another provider answered"
+		redirectError()
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
@@ -567,13 +594,13 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if linkUser.ID != 0 {
-		err := a.linkIdentity(ctx, s.Revision, parts[3], linkUser.ID, identity.Issuer, identity.Subject)
+		err := a.linkIdentity(ctx, s, parts[3], linkUser.ID, identity.Subject)
 		if errors.Is(err, errIdentityInUse) {
 			failure = "/settings/account?link=used"
 			redirectError()
 			return
 		}
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errLoginSettingsChanged) {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errProviderChanged) {
 			redirectError()
 			return
 		}
@@ -581,13 +608,18 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			serverError(w, err)
 			return
 		}
-		slog.Info("Connected single sign-on", "username", linkUser.Username, "address", clientAddress(r))
+		slog.Info("Connected single sign-on", "username", linkUser.Username, "provider", s.Name, "address", clientAddress(r))
 		http.Redirect(w, r, "/settings/account?link=ok", http.StatusSeeOther)
 		return
 	}
-	id, err := a.oidcAccount(ctx, s, identity.Issuer, identity.Subject, profile.Username)
+	id, err := a.oidcAccount(ctx, s, identity.Subject, profile.Username)
 	if errors.Is(err, errAccountExists) {
-		if err := a.savePendingLink(w, r, id, s.Revision, identity.Issuer, identity.Subject); err != nil {
+		err := a.savePendingLink(w, r, id, s, identity.Subject)
+		if errors.Is(err, errProviderChanged) {
+			redirectError()
+			return
+		}
+		if err != nil {
 			serverError(w, err)
 			return
 		}
@@ -595,7 +627,7 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errLoginSettingsChanged) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errProviderChanged) {
 		reason = "no account here is linked to this sign-in, and new ones cannot be created"
 		redirectError()
 		return
@@ -604,7 +636,7 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if err := a.newSession(w, r, id, s.Revision); errors.Is(err, errLoginSettingsChanged) {
+	if err := a.newSession(w, r, id, &s); errors.Is(err, errProviderChanged) {
 		redirectError()
 		return
 	} else if errors.Is(err, errAccountDisabled) {
@@ -620,53 +652,56 @@ func (a *app) finishOIDC(w http.ResponseWriter, r *http.Request) {
 
 // linkIdentity attaches an SSO identity to a signed-in user who confirmed their password.
 // Deleting an account blocks its identity from registering again; an explicit link lifts that block.
-func (a *app) linkIdentity(ctx context.Context, revision int64, session string, userID int64, issuer, subject string) error {
+func (a *app) linkIdentity(ctx context.Context, s loginProvider, session string, userID int64, subject string) error {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := checkLoginRevision(tx, revision); err != nil {
+	if err := checkProviderUnchanged(tx, s.ID, s.Revision); err != nil {
 		return err
 	}
 	var active int
 	if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?`, session, userID, time.Now().Unix()).Scan(&active); err != nil {
 		return err
 	}
-	if err := attachIdentity(tx, userID, issuer, subject); err != nil {
+	if err := attachIdentity(tx, userID, s, subject); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func attachIdentity(tx *sql.Tx, userID int64, issuer, subject string) error {
-	if _, err := tx.Exec(`INSERT INTO identities(issuer,subject,user_id) VALUES (?,?,?) ON CONFLICT(issuer,subject) DO NOTHING`, issuer, subject, userID); err != nil {
-		return err
-	}
+// attachIdentity connects an account to a provider, in place of any earlier connection to the same one.
+func attachIdentity(tx *sql.Tx, userID int64, s loginProvider, subject string) error {
 	var owner int64
-	if err := tx.QueryRow(`SELECT user_id FROM identities WHERE issuer=? AND subject=?`, issuer, subject).Scan(&owner); err != nil {
+	err := tx.QueryRow(`SELECT user_id FROM sso_connections WHERE provider_id=? AND issuer=? AND subject=?`, s.ID, s.Issuer, subject).Scan(&owner)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if owner != userID {
+	if err == nil && owner != userID {
 		return errIdentityInUse
 	}
-	_, err := tx.Exec(`DELETE FROM blocked_oidc_identities WHERE issuer=? AND subject=?`, issuer, subject)
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO sso_connections(provider_id,user_id,issuer,subject,connected) VALUES (?,?,?,?,unixepoch())`,
+		s.ID, userID, s.Issuer, subject); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM blocked_oidc_identities WHERE issuer=? AND subject=?`, s.Issuer, subject)
 	return err
 }
 
 // oidcAccount finds or creates the account for an SSO identity. If its username is taken by an
 // account it is not connected to, it returns that account with errAccountExists.
-func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject, preferred string) (int64, error) {
+func (a *app) oidcAccount(ctx context.Context, s loginProvider, subject, preferred string) (int64, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if err := checkLoginRevision(tx, s.Revision); err != nil {
+	if err := checkProviderUnchanged(tx, s.ID, s.Revision); err != nil {
 		return 0, err
 	}
 	var id int64
-	err = tx.QueryRow(`SELECT user_id FROM identities WHERE issuer=? AND subject=?`, issuer, subject).Scan(&id)
+	err = tx.QueryRow(`SELECT user_id FROM sso_connections WHERE provider_id=? AND issuer=? AND subject=?`, s.ID, s.Issuer, subject).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
@@ -682,7 +717,7 @@ func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject,
 		return 0, err
 	}
 	var blocked bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM blocked_oidc_identities WHERE issuer=? AND subject=?)`, issuer, subject).Scan(&blocked); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM blocked_oidc_identities WHERE issuer=? AND subject=?)`, s.Issuer, subject).Scan(&blocked); err != nil {
 		return 0, err
 	}
 	if blocked || !s.AutoRegister {
@@ -721,7 +756,7 @@ func (a *app) oidcAccount(ctx context.Context, s loginSettings, issuer, subject,
 		}
 		username = preferred[:min(31, len(preferred))] + "-" + suffix[:8]
 	}
-	if _, err := tx.Exec(`INSERT INTO identities VALUES (?,?,?)`, issuer, subject, id); err != nil {
+	if _, err := tx.Exec(`INSERT INTO sso_connections(provider_id,user_id,issuer,subject,connected) VALUES (?,?,?,?,unixepoch())`, s.ID, id, s.Issuer, subject); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()

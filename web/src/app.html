@@ -53,7 +53,11 @@
           <button class="primary" [disabled]="busy">Sign in</button>
         </form>
       }
-      @if (session.oidc && !session.connect) { <a class="button secondary" href="/api/auth/oidc">Continue with {{ session.providerName }}</a> }
+      @if (!session.connect) {
+        @for (provider of session.providers; track provider.id) {
+          <a class="button secondary" [href]="'/api/auth/oidc?provider=' + provider.identifier">Continue with {{ provider.name }}</a>
+        }
+      }
     </section>
   } @else {
     @if (error) { <p class="message error" role="alert">{{ error }}</p> }

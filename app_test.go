@@ -36,6 +36,10 @@ func testApp(t *testing.T) *app {
 	return &app{db: db, auth: authConfig{origin: "https://gifts.test", secure: true}, key: make([]byte, 32), logs: &logBuffer{}}
 }
 
+// exampleProvider is provider 1, which is on and lets anyone in.
+const exampleProvider = `INSERT INTO sso_providers(identifier,name,enabled,auto_register,issuer,client_id,client_secret) VALUES ('sso','Example',1,1,'https://id.example.test','client','');
+`
+
 func request(t *testing.T, h http.Handler, method, path, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -174,7 +178,7 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(oidc.ClientContext(r.Context(), provider.Client())))
 	})
-	request(t, h, "GET", "/api/admin/login", "", nil, 401)
+	request(t, h, "GET", "/api/admin/providers", "", nil, 401)
 	request(t, h, "POST", "/api/auth/setup", `{"username":"alice","password":"123456789"}`, nil, 400)
 	setupInfo := request(t, h, "GET", "/api/auth/session", "", nil, 200)
 	if !strings.Contains(setupInfo.Body.String(), `"setup":true`) {
@@ -184,16 +188,18 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	request(t, h, "POST", "/api/auth/setup", `{"username":"extra","password":"test password 123"}`, nil, 409)
 	request(t, h, "POST", "/api/admin/users", `{"username":"bob","password":"test password 123"}`, local, 204)
 	bob := sessionFrom(t, request(t, h, "POST", "/api/auth/login", `{"username":"bob","password":"test password 123"}`, nil, 204))
-	request(t, h, "GET", "/api/admin/login", "", bob, 403)
-	request(t, h, "PUT", "/api/admin/login", "{}", bob, 403)
-	request(t, h, "POST", "/api/admin/login/test", `{"issuer":"`+issuer+`"}`, local, 200)
-	request(t, h, "PUT", "/api/admin/login", `{"revision":0,"enabled":true,"autoRegister":true,"name":"Family SSO","current":"1234567890",
+	request(t, h, "GET", "/api/admin/providers", "", bob, 403)
+	request(t, h, "POST", "/api/admin/providers", "{}", bob, 403)
+	request(t, h, "PUT", "/api/admin/providers/1", "{}", bob, 403)
+	request(t, h, "DELETE", "/api/admin/providers/1", "", bob, 403)
+	request(t, h, "POST", "/api/admin/providers/test", `{"issuer":"`+issuer+`"}`, local, 200)
+	request(t, h, "POST", "/api/admin/providers", `{"enabled":true,"autoRegister":true,"name":"Family SSO","current":"1234567890",
   "issuer":"`+issuer+`","clientId":"test-client","clientSecret":"test-secret"}`, local, 204)
-	configured := request(t, h, "GET", "/api/admin/login", "", local, 200)
+	configured := request(t, h, "GET", "/api/admin/providers", "", local, 200)
 	if strings.Contains(configured.Body.String(), "test-secret") || !strings.Contains(configured.Body.String(), `"hasSecret":true`) {
 		t.Fatal("client secret must not be returned")
 	}
-	request(t, h, "PUT", "/api/admin/login", `{"revision":0}`, local, 409)
+	request(t, h, "PUT", "/api/admin/providers/1", `{"revision":0}`, local, 409)
 	link := request(t, h, "POST", "/api/auth/oidc/link", `{"password":"1234567890"}`, local, 200)
 	var destination struct{ URL string }
 	if err := json.Unmarshal(link.Body.Bytes(), &destination); err != nil {
@@ -256,12 +262,12 @@ func TestOIDCSignInAndLink(t *testing.T) {
 		}
 	}
 	// SSO sign-in after unlinking creates a duplicate; deleting it must allow linking again.
-	request(t, h, "DELETE", "/api/account/sso", `{"password":"1234567890"}`, local, 204)
-	current, err := a.settings(context.Background())
+	request(t, h, "DELETE", "/api/account/sso/1", `{"password":"1234567890"}`, local, 204)
+	current, err := a.provider(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	duplicate, err := a.oidcAccount(context.Background(), current, issuer, subject, "duplicate")
+	duplicate, err := a.oidcAccount(context.Background(), current, subject, "duplicate")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,20 +278,20 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	if got := callback(start, start.Header().Get("Location"), nil); got != "/" {
 		t.Fatalf("OIDC sign-in after relinking: %s", got)
 	}
-	request(t, h, "PUT", "/api/admin/login", `{"revision":1,"enabled":true,"autoRegister":false,"name":"Family SSO",
+	request(t, h, "PUT", "/api/admin/providers/1", `{"revision":1,"enabled":true,"autoRegister":false,"name":"Family SSO",
   "issuer":"`+issuer+`","clientId":"test-client"}`, local, 204)
 	// Turning it off does not ask for a password. Turning it on does.
 	same := `,"name":"Family SSO","issuer":"` + issuer + `","clientId":"test-client"`
-	request(t, h, "PUT", "/api/admin/login", `{"revision":2,"enabled":false`+same+`}`, local, 204)
-	request(t, h, "PUT", "/api/admin/login", `{"revision":3,"enabled":true`+same+`}`, local, 400)
-	request(t, h, "PUT", "/api/admin/login", `{"revision":3,"enabled":true`+same+`,"current":"1234567890"}`, local, 204)
+	request(t, h, "PUT", "/api/admin/providers/1", `{"revision":2,"enabled":false`+same+`}`, local, 204)
+	request(t, h, "PUT", "/api/admin/providers/1", `{"revision":3,"enabled":true`+same+`}`, local, 400)
+	request(t, h, "PUT", "/api/admin/providers/1", `{"revision":3,"enabled":true`+same+`,"current":"1234567890"}`, local, 204)
 	// Passwords keep working whatever happens to single sign-on.
 	request(t, h, "POST", "/api/auth/login", `{"username":"alice","password":"1234567890"}`, nil, 204)
 	var stored string
-	if err := a.db.QueryRow(`SELECT client_secret FROM login_settings`).Scan(&stored); err != nil || !strings.HasPrefix(stored, sealedPrefix) {
+	if err := a.db.QueryRow(`SELECT client_secret FROM sso_providers`).Scan(&stored); err != nil || !strings.HasPrefix(stored, sealedPrefix) {
 		t.Fatalf("client secret is not encrypted: %v", err)
 	}
-	saved, err := a.settings(context.Background())
+	saved, err := a.provider(context.Background(), 1)
 	if err != nil || saved.AutoRegister || saved.Secret != "test-secret" {
 		t.Fatalf("incorrect persisted settings: %v", err)
 	}
@@ -293,7 +299,7 @@ func TestOIDCSignInAndLink(t *testing.T) {
 	if got := callback(start, start.Header().Get("Location"), nil); got != "/" {
 		t.Fatalf("linked user cannot sign in with auto-registration disabled: %s", got)
 	}
-	if _, err := a.oidcAccount(context.Background(), saved, issuer, "new-subject", "another"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := a.oidcAccount(context.Background(), saved, "new-subject", "another"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("auto-registration should be disabled: %v", err)
 	}
 
@@ -319,7 +325,7 @@ func TestExistingInstallKeepsFirstAccountAsAdmin(t *testing.T) {
 	if err := a.configureAuth(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := a.settings(context.Background())
+	settings, err := a.provider(context.Background(), 1)
 	if err != nil || settings.Secret != "legacy-secret" || !settings.Enabled {
 		t.Fatalf("existing settings were not preserved: %v", err)
 	}
@@ -501,7 +507,7 @@ func TestUnlinkSSO(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
-		INSERT INTO identities VALUES('https://id.example.test','one',1),('https://id.example.test','two',2),('https://id.example.test','three',3);`, hash, hash); err != nil {
+		`+exampleProvider+`INSERT INTO sso_connections(provider_id,user_id,issuer,subject) VALUES(1,1,'https://id.example.test','one'),(1,2,'https://id.example.test','two'),(1,3,'https://id.example.test','three');`, hash, hash); err != nil {
 		t.Fatal(err)
 	}
 	h := a.handler(t.TempDir())
@@ -512,15 +518,15 @@ func TestUnlinkSSO(t *testing.T) {
 	linked := func(want string) {
 		t.Helper()
 		var got string
-		if err := a.db.QueryRow(`SELECT COALESCE(group_concat(user_id),'') FROM (SELECT user_id FROM identities ORDER BY user_id)`).Scan(&got); err != nil || got != want {
+		if err := a.db.QueryRow(`SELECT COALESCE(group_concat(user_id),'') FROM (SELECT user_id FROM sso_connections ORDER BY user_id)`).Scan(&got); err != nil || got != want {
 			t.Fatalf("linked users: got %q, want %q (%v)", got, want, err)
 		}
 	}
-	const own, password = "/api/account/sso", `{"password":"unlink-sso-test"}`
+	const own, password = "/api/account/sso/1", `{"password":"unlink-sso-test"}`
 	request(t, h, "DELETE", own, password, nil, 401)
 	request(t, h, "DELETE", own, `{"password":"wrong"}`, member, 400)
-	request(t, h, "DELETE", "/api/admin/users/1/sso", "", member, 403)
-	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 409)
+	request(t, h, "DELETE", "/api/admin/users/1/sso/1", "", member, 403)
+	request(t, h, "DELETE", "/api/admin/users/3/sso/1", "", owner, 409)
 	request(t, h, "DELETE", own, password, member, 204)
 	linked("1,3")
 	session := request(t, h, "GET", "/api/auth/session", "", member, 200)
@@ -529,7 +535,7 @@ func TestUnlinkSSO(t *testing.T) {
 	}
 	request(t, h, "DELETE", own, password, member, 404)
 	// Your own is disconnected with your password, under Settings.
-	request(t, h, "DELETE", "/api/admin/users/1/sso", "", owner, 403)
+	request(t, h, "DELETE", "/api/admin/users/1/sso/1", "", owner, 403)
 	request(t, h, "DELETE", own, password, owner, 204)
 	linked("3")
 }
@@ -541,7 +547,7 @@ func TestAdminResetsPasswords(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES(1,'owner',?),(2,'member',?),(3,'sso-only',NULL);
-		INSERT INTO identities VALUES('https://id.example.test','three',3);`, hash, hash); err != nil {
+		`+exampleProvider+`INSERT INTO sso_connections(provider_id,user_id,issuer,subject) VALUES(1,3,'https://id.example.test','three');`, hash, hash); err != nil {
 		t.Fatal(err)
 	}
 	h := a.handler(t.TempDir())
@@ -564,9 +570,9 @@ func TestAdminResetsPasswords(t *testing.T) {
 	login("member", "original-password", 401)
 	login("member", "replacement-password", 204)
 
-	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 409)
+	request(t, h, "DELETE", "/api/admin/users/3/sso/1", "", owner, 409)
 	request(t, h, "PUT", "/api/admin/users/3/password", replacement, owner, 204)
-	request(t, h, "DELETE", "/api/admin/users/3/sso", "", owner, 204)
+	request(t, h, "DELETE", "/api/admin/users/3/sso/1", "", owner, 204)
 	login("sso-only", "replacement-password", 204)
 
 	// An SSO-only administrator has nothing to confirm with, so cannot give themselves a password.
@@ -585,7 +591,7 @@ func TestDeletingAdminUserEndsAccessAndBlocksSSORegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Exec(`INSERT INTO users(id,username,password) VALUES(1,'owner',?),(2,'example-member',?),(3,'gift-owner',?);
-		INSERT INTO identities VALUES('https://id.example.test','subject-2',2);
+		`+exampleProvider+`INSERT INTO sso_connections(provider_id,user_id,issuer,subject) VALUES(1,2,'https://id.example.test','subject-2');
 		INSERT INTO groups(owner,name) VALUES(3,'Family');`, hash, hash, hash); err != nil {
 		t.Fatal(err)
 	}
@@ -606,12 +612,15 @@ func TestDeletingAdminUserEndsAccessAndBlocksSSORegistration(t *testing.T) {
 	request(t, h, "DELETE", route+"2", `{"username":"example-member"}`, owner, 204)
 	request(t, h, "GET", "/api/lists", "", member, 401)
 	request(t, h, "POST", "/api/auth/login", `{"username":"example-member","password":"user-delete-test"}`, nil, 401)
-	s := loginSettings{AutoRegister: true}
+	s, err := a.provider(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, identity := range []struct{ subject, name string }{
 		{"subject-2", "renamed-at-provider"},
 		{"another-subject", "EXAMPLE-MEMBER"},
 	} {
-		_, err := a.oidcAccount(context.Background(), s, "https://id.example.test", identity.subject, identity.name)
+		_, err := a.oidcAccount(context.Background(), s, identity.subject, identity.name)
 		if !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("deleted account could register again: %v", err)
 		}

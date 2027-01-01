@@ -3,13 +3,17 @@ import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink, RouterLinkActive } from '@angular/router';
 import { CallbackAddress } from './callback-address';
-import { Account, Page, RequestError, api, nameOf } from './core';
+import { SsoConnections } from './connections';
+import { Account, Connection, Page, RequestError, api, nameOf } from './core';
 import { ConfirmModal, ModalActions, TrackerModal } from './ui';
 
-interface LoginSettings {
-  revision: number; enabled: boolean; autoRegister: boolean;
-  name: string; issuer: string; clientId: string; scopes: string; hasSecret: boolean; callbackUrl: string;
+interface Provider {
+  id: number; revision: number; enabled: boolean; autoRegister: boolean;
+  name: string; issuer: string; clientId: string; scopes: string; hasSecret: boolean;
+  /** How many people are connected, and how many of them have no other way to sign in. */
+  people: number; stranded: number;
 }
+interface LoginSettings { callbackUrl: string; providers: Provider[] }
 /** `works` is null when the client ID and secret could not be checked. */
 interface ProviderCheck { works: boolean | null; reason: string }
 interface LogEntry { time: string; level: string; message: string; detail: string }
@@ -17,7 +21,7 @@ interface LogEntry { time: string; level: string; message: string; detail: strin
 @Component({
   selector: 'admin-page',
   changeDetection: ChangeDetectionStrategy.Eager,
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, RouterLink, RouterLinkActive, TrackerModal, ModalActions, ConfirmModal, CallbackAddress],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, RouterLink, RouterLinkActive, TrackerModal, ModalActions, ConfirmModal, CallbackAddress, SsoConnections],
   templateUrl: './admin.html'
 })
 export class AdminPage extends Page implements OnInit, OnDestroy {
@@ -38,6 +42,10 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   form = this.blankUser();
   modal?: 'user' | 'provider';
   confirming?: 'delete' | 'disconnect' | 'remove-provider';
+  /** The provider being edited or removed, or nothing while adding one. */
+  chosen?: Provider;
+  /** The connection being removed from the person being edited. */
+  connection?: Connection;
   provider = { name: '', issuer: '', clientId: '', clientSecret: '', scopes: '', current: '', enabled: true, autoRegister: false };
   /** What Test found, shown beside it. */
   tested?: { text: string; bad?: boolean };
@@ -63,7 +71,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     this.loaded = false;
     return this.act(async () => {
       if (this.tab === 'users') this.users = await api<Account[]>('/admin/users');
-      else if (this.tab === 'sign-in') this.login = await api<LoginSettings>('/admin/login');
+      else if (this.tab === 'sign-in') this.login = await api<LoginSettings>('/admin/providers');
       else await this.refreshLogs();
       this.loaded = true;
     });
@@ -85,15 +93,21 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   get needsPassword() { return this.form.admin && !this.editing?.admin || !!this.editing && !!this.form.password; }
 
   /** So does deciding which provider signs people in. */
-  get providerNeedsPassword() { return this.providerMoved || this.provider.enabled && !this.login?.enabled; }
+  get providerNeedsPassword() { return this.providerMoved || this.provider.enabled && !this.chosen?.enabled; }
 
   get passwordPurpose() {
-    return !this.login?.issuer ? 'add a provider' : this.providerMoved ? 'change where people sign in' : 'turn a provider on';
+    return !this.chosen ? 'add a provider' : this.providerMoved ? 'change where people sign in' : 'turn a provider on';
   }
 
   get providerMoved() {
-    const { login, provider } = this;
-    return !!login && (!!provider.clientSecret || provider.issuer.trim() !== login.issuer || provider.clientId.trim() !== login.clientId);
+    const { chosen, provider } = this;
+    return !chosen || !!provider.clientSecret || provider.issuer.trim() !== chosen.issuer || provider.clientId.trim() !== chosen.clientId;
+  }
+
+  /** The providers that give new people an account, as words. */
+  get joinWith() {
+    const names = (this.login?.providers ?? []).filter(item => item.enabled && item.autoRegister).map(item => item.name);
+    return names.length < 2 ? names.join() : names.slice(0, -1).join(', ') + ' or ' + names.at(-1);
   }
 
   openUser(user?: Account) {
@@ -103,7 +117,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     this.modal = 'user';
   }
 
-  close() { this.modal = undefined; this.confirming = undefined; this.editing = undefined; this.error = ''; this.tested = undefined; }
+  close() { this.modal = undefined; this.confirming = undefined; this.editing = undefined; this.chosen = undefined; this.error = ''; this.tested = undefined; }
   cancelConfirm() { this.confirming = undefined; this.error = ''; }
 
   saveUser() {
@@ -126,35 +140,36 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     });
   }
 
-  disconnectUser(user: Account) {
+  askToDisconnect(connection: Connection) { this.error = ''; this.connection = connection; this.confirming = 'disconnect'; }
+
+  disconnectUser(user: Account, connection: Connection) {
     return this.act(async () => {
-      await api('/admin/users/' + user.id + '/sso', 'DELETE');
+      await api('/admin/users/' + user.id + '/sso/' + connection.providerId, 'DELETE');
       this.users = await api<Account[]>('/admin/users');
       this.editing = this.users.find(item => item.id === user.id);
       this.confirming = undefined;
     });
   }
 
-  openProvider() {
-    const login = this.login;
-    if (!login) return;
+  openProvider(item?: Provider) {
     this.error = '';
     this.tested = undefined;
-    const saved = login.issuer ? login : { name: '', enabled: true, autoRegister: false };
-    this.provider = { name: saved.name, issuer: login.issuer, clientId: login.clientId, clientSecret: '', scopes: login.scopes, current: '',
-      enabled: saved.enabled, autoRegister: saved.autoRegister };
+    this.chosen = item;
+    const { name, issuer, clientId, scopes, enabled, autoRegister } = item
+      ?? { name: '', issuer: '', clientId: '', scopes: 'openid,profile,email', enabled: true, autoRegister: false };
+    this.provider = { name, issuer, clientId, clientSecret: '', scopes, current: '', enabled, autoRegister };
     this.modal = 'provider';
   }
 
-  private async check(issuer: string, clientId: string, clientSecret = '') {
-    const { works, reason } = await api<ProviderCheck>('/admin/login/test', 'POST', { issuer: issuer.trim(), clientId: clientId.trim(), clientSecret });
+  private async check(provider = 0, issuer: string, clientId: string, clientSecret = '') {
+    const { works, reason } = await api<ProviderCheck>('/admin/providers/test', 'POST', { provider, issuer: issuer.trim(), clientId: clientId.trim(), clientSecret });
     return { text: works ? 'It works' : reason, bad: works === false };
   }
 
-  testSaved(login: LoginSettings) {
+  testSaved(item: Provider) {
     return this.act(async () => {
-      const { text, bad } = await this.check(login.issuer, login.clientId);
-      this.toasts.show(login.name + (text === 'It works' ? ' works' : ': ' + text), bad);
+      const { text, bad } = await this.check(item.id, item.issuer, item.clientId);
+      this.toasts.show(item.name + (text === 'It works' ? ' works' : ': ' + text), bad);
     });
   }
 
@@ -163,7 +178,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     return this.act(async () => {
       this.tested = { text: 'Testing…' };
       try {
-        this.tested = await this.check(this.provider.issuer, this.provider.clientId, this.provider.clientSecret);
+        this.tested = await this.check(this.chosen?.id, this.provider.issuer, this.provider.clientId, this.provider.clientSecret);
       } catch (error) {
         this.tested = undefined;
         if (!(error instanceof Error) || error instanceof RequestError && error.status === 401) throw error;
@@ -172,18 +187,43 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     });
   }
 
-  saveProvider(provider = this.provider) {
+  saveProvider() {
     return this.act(async () => {
       this.tested = undefined;
-      await api('/admin/login', 'PUT', { revision: this.login?.revision, ...provider });
-      this.login = await api<LoginSettings>('/admin/login');
-      this.close();
-      await this.store.load();
+      const { chosen } = this;
+      if (chosen) await api('/admin/providers/' + chosen.id, 'PUT', { revision: chosen.revision, ...this.provider });
+      else await api('/admin/providers', 'POST', this.provider);
+      await this.providersChanged();
     });
   }
 
-  removeProvider() {
-    return this.saveProvider({ name: '', issuer: '', clientId: '', clientSecret: '', scopes: '', current: '', enabled: false, autoRegister: false });
+  private async providersChanged() {
+    this.login = await api<LoginSettings>('/admin/providers');
+    this.close();
+    await this.store.load();
+  }
+
+  /** Counts who is connected again first, because the question says so. */
+  askToRemove(item: Provider) {
+    return this.act(async () => {
+      this.login = await api<LoginSettings>('/admin/providers');
+      this.chosen = this.login.providers.find(other => other.id === item.id);
+      if (this.chosen) this.confirming = 'remove-provider';
+    });
+  }
+
+  removalText({ people, stranded }: Provider) {
+    if (!people) return 'Nobody is connected to it. To pause it, turn it off in Edit.';
+    return (people === 1 ? '1 person is connected. Their connection is deleted, and they sign in' : people + ' people are connected. Their connections are deleted, and they sign in')
+      + ' with their password or another provider. Their accounts stay. To pause it, turn it off in Edit.'
+      + (stranded ? ` ${stranded} of them ${stranded === 1 ? 'has' : 'have'} no other way to sign in. Set a password for them in Users first.` : '');
+  }
+
+  removeProvider(item: Provider) {
+    return this.act(async () => {
+      await api('/admin/providers/' + item.id, 'DELETE');
+      await this.providersChanged();
+    });
   }
 
   async copy(text: string) {

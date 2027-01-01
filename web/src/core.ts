@@ -9,10 +9,14 @@ export type Theme = 'system' | 'light' | 'dark';
 export interface Account {
   id: number; username: string; displayName: string; email: string; admin: boolean; disabled: boolean;
   hasPassword: boolean; hasOidc: boolean; hasAvatar: boolean; created: number | null; lastLogin: number | null;
+  connections: Connection[];
 }
 
+/** A provider someone can sign in with. Dates are missing for connections from before they were recorded. */
+export interface Connection { providerId: number; name: string; enabled: boolean; connected: number | null; lastUsed: number | null }
+
 export interface Session {
-  user: Account | null; expiresAt: number; oidc: boolean; providerName: string; setup: boolean;
+  user: Account | null; expiresAt: number; providers: { id: number; identifier: string; name: string }[]; setup: boolean;
   /** A first single sign-on waiting for the password of the account that has its username. */
   connect: { username: string; refusal: string } | null;
   version: string; sourceUrl: string; csrfToken: string;

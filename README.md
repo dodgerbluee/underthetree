@@ -23,13 +23,17 @@ Run `make check` before a pull request. It runs the same checks as GitHub Action
 
 ## Single sign-on
 
-Works with Authentik and other OpenID Connect providers. Usernames and passwords always keep working beside it, so a problem with the provider never locks everyone out.
+Works with Authentik and other OpenID Connect providers, as many as you like. Each has its own button on the sign-in page, and all of them use the same callback address. Usernames and passwords always keep working beside it, so a problem with the provider never locks everyone out.
 
 1. Set `PUBLIC_URL` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
 2. Open **Admin > Sign-in**, choose **Add provider** and copy the callback address into a confidential OAuth2/OpenID provider. Enable the authorization code flow and the `openid`, `profile` and `email` scopes, or change **Scopes** to what your provider offers. `openid` is always asked for. A provider that was set up before this field existed keeps `openid` and `profile`.
 3. Enter the provider's issuer address, client ID and client secret in the same window. **Test** checks all three without saving and without anyone signing in. It uses the saved secret only for the address and client ID it was saved with. Adding a provider, changing its address, client ID or secret, or turning it on asks for your own password.
 
-New people need an account first, unless you turn on **Create accounts** for the provider. Then anyone it lets in gets an account the first time they sign in. Updating the app keeps the choice of a provider you already have. If their username already exists here, the app asks for that account's password once and connects the two, whether or not new accounts are allowed. A matching username never connects accounts by itself. Someone already signed in can also connect under **Settings > Account**.
+New people need an account first, unless you turn on **Create accounts** for the provider. Then anyone it lets in gets an account the first time they sign in. Updating the app keeps the choice of a provider you already have. If their username already exists here, the app asks for that account's password once and connects the two, whether or not new accounts are allowed. A matching username never connects accounts by itself. Someone already signed in can also connect under **Settings > Account**, which lists the providers they are connected to. One person can connect several.
+
+Changing a provider's address means everyone connects to it again. Removing a provider deletes everyone's connection to it, also if you add the same one again later. Accounts, passwords and open sessions stay. To pause a provider, turn it off instead.
+
+To start signing in from a link elsewhere, use `/api/auth/oidc`. It goes to the first provider that is on. Add `?provider=` and the last part of a button's address on the sign-in page to choose another.
 
 The client secret is encrypted with `secret.key`, a file created beside the database. If you lose that file, passwords still work and you enter the client secret again.
 
@@ -37,7 +41,7 @@ The client secret is encrypted with `secret.key`, a file created beside the data
 
 **Admin > Users** shows everyone and when they last signed in. Press a person to change their details, set a new password, make them an instance admin, or disable them. Making someone an instance admin or setting their password asks for your own password. An admin without one needs another admin, or the reset command under [Run locally](#run-locally), to set it first. Instance admins manage users, sign-in and logs. They cannot open other people's gift lists. **Admin > Logs** lists sign-ins, changes and refused requests as they happen, without naming gifts. Someone who owns gift lists can be disabled but not deleted.
 
-For someone who uses single sign-on, **Disconnect** in the same window removes that connection and signs them out everywhere. They need a password first, and can connect again with it, so disable the account to keep someone out. Disconnect your own under **Settings > Account**.
+For someone who uses single sign-on, **Disconnect** beside a provider in the same window removes that connection and signs them out everywhere. They need a password first, and can connect again with it, so disable the account to keep someone out. Disconnect your own under **Settings > Account**.
 
 Sign-in allows 12 attempts a minute from one address and 30 a minute for one account, except from an address that has signed in to it since the last restart. Behind a reverse proxy, the address comes from `X-Forwarded-For`. It is only believed when the proxy connects from a private address, so do not expose the app's own port to the internet.
 
@@ -91,7 +95,7 @@ Named volumes and bind mounts both work at `/data`. For a bind mount, replace `c
 
 `/data` holds `christmas.db` and `secret.key`. Stop the container before copying the folder, or the copy may miss recent changes.
 
-An upgrade that changes the database first saves a copy beside it, such as `christmas.db.before-v2`. To go back, stop the app, delete `christmas.db`, `christmas.db-wal` and `christmas.db-shm`, rename the copy to `christmas.db`, and start the earlier version. Delete the copy once you are happy with the upgrade, because one made from a version before 0.8 holds the single sign-on client secret unencrypted.
+An upgrade that changes the database first saves a copy beside it, such as `christmas.db.before-v2`. To go back, stop the app, delete `christmas.db`, `christmas.db-wal` and `christmas.db-shm`, rename the copy to `christmas.db`, and start the earlier version. Delete the copy once you are happy with the upgrade, because one made from a version before 0.8 holds the single sign-on client secret unencrypted. Version 6 of the database keeps the provider you have, with its settings and the people connected to it, and deletes connections to providers you removed before.
 
 Versions before accounts had their own admin page read `AUTH_MODE` and `OIDC_*` variables. They are imported once and can then be removed. If password sign-in was turned off, it is on again after upgrading.
 

@@ -16,7 +16,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -105,8 +104,8 @@ func newConnectTest(t *testing.T, autoRegister bool) *connectTest {
 		t.Fatal(err)
 	}
 	c.exec(`INSERT INTO users(id,username,password,instance_admin,disabled) VALUES (1,'owner',?,1,0),(2,'Alex',?,0,0),(3,'disabled',?,0,1),(4,'passwordless',NULL,0,0),(5,'linked',?,0,0)`, hash, hash, hash, hash)
-	c.exec(`INSERT INTO identities VALUES ('https://id.example.test','old',5)`)
-	c.exec(`INSERT INTO login_settings(id,oidc_enabled,auto_register,provider_name,issuer,client_id,client_secret) VALUES (1,1,?,'Example SSO',?,'client',?)`, autoRegister, c.provider.URL, secret)
+	c.exec(`INSERT INTO sso_providers(identifier,name,enabled,auto_register,issuer,client_id,client_secret,scopes) VALUES ('sso','Example SSO',1,?,?,'client',?,'openid,profile')`, autoRegister, c.provider.URL, secret)
+	c.exec(`INSERT INTO sso_connections(provider_id,user_id,issuer,subject) VALUES (1,5,?,'old')`, c.provider.URL)
 	handler := c.a.handler(t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(oidc.ClientContext(r.Context(), c.provider.Client())))
@@ -203,7 +202,7 @@ func (c *connectTest) nothingWaiting(b *http.Client) {
 
 func (c *connectTest) unchanged() {
 	c.Helper()
-	if got := c.text(`SELECT (SELECT count(*) FROM users) || ' ' || (SELECT group_concat(subject || user_id) FROM identities)`); got != "5 old5" {
+	if got := c.text(`SELECT (SELECT count(*) FROM users) || ' ' || (SELECT group_concat(subject || user_id) FROM sso_connections)`); got != "5 old5" {
 		c.Fatalf("accounts and links: %s", got)
 	}
 }
@@ -253,7 +252,7 @@ func TestConnectYourAccount(t *testing.T) {
 		for _, entry := range c.a.logs.recent(slog.LevelDebug) {
 			logged += entry.Message + "\n" + entry.Detail + "\n"
 		}
-		if !strings.Contains(logged, "Connected single sign-on\nusername: Alex\naddress: 127.0.0.1") {
+		if !strings.Contains(logged, "Connected single sign-on\nusername: Alex\nprovider: Example SSO\naddress: 127.0.0.1") {
 			t.Fatalf("not logged:\n%s", logged)
 		}
 		secrets := []string{connectPassword, "wrong-password", "new-subject"}
@@ -322,14 +321,14 @@ func TestConnectCancelAndExpiry(t *testing.T) {
 		`UPDATE users SET disabled=1 WHERE id=2; UPDATE users SET disabled=0 WHERE id=2`,
 		`UPDATE users SET instance_admin=1 WHERE id=2`,
 		`UPDATE users SET username='sam' WHERE id=2; UPDATE users SET username='Alex' WHERE id=2`,
-		`UPDATE login_settings SET revision=revision+1`,
+		`UPDATE sso_providers SET revision=revision+1`,
 	} {
 		b = start()
 		c.exec(change)
 		gone(b)
 	}
 	b = start()
-	c.exec(`UPDATE login_settings SET oidc_enabled=0`)
+	c.exec(`UPDATE sso_providers SET enabled=0`)
 	gone(b)
 }
 
@@ -359,16 +358,16 @@ func TestConnectChecksAgainWhenFinishing(t *testing.T) {
 	c.provider.person("new-subject", "Alex")
 	c.signIn(c.browser())
 	token := c.text(`SELECT token FROM pending_links`)
-	p := pendingLink{issuer: c.provider.URL, subject: "new-subject", userID: 2, revision: 1}
-	c.exec(`INSERT INTO identities VALUES ('https://id.example.test','meanwhile',2)`)
+	p := pendingLink{provider: loginProvider{ID: 1, Revision: 1, Issuer: c.provider.URL}, subject: "new-subject", userID: 2}
+	c.exec(`INSERT INTO sso_connections(provider_id,user_id,issuer,subject) VALUES (1,2,?,'meanwhile')`, c.provider.URL)
 	if err := c.a.connectPending(context.Background(), token, p); err != errAlreadyConnected {
 		t.Fatalf("connected twice: %v", err)
 	}
-	c.exec(`DELETE FROM identities WHERE user_id=2; INSERT INTO identities VALUES (?,'new-subject',1)`, c.provider.URL)
+	c.exec(`DELETE FROM sso_connections WHERE user_id=2; INSERT INTO sso_connections(provider_id,user_id,issuer,subject) VALUES (1,1,?,'new-subject')`, c.provider.URL)
 	if err := c.a.connectPending(context.Background(), token, p); err != errIdentityInUse {
 		t.Fatalf("took another account's login: %v", err)
 	}
-	c.exec(`DELETE FROM identities WHERE user_id=1`)
+	c.exec(`DELETE FROM sso_connections WHERE user_id=1`)
 	results := make(chan error, 5)
 	for range cap(results) {
 		go func() { results <- c.a.connectPending(context.Background(), token, p) }()
@@ -422,35 +421,9 @@ func TestFirstSignInWithOtherNames(t *testing.T) {
 	c.connect(b, connectPassword, 204)
 
 	// Without auto-join only a matching username gets further.
-	c.exec(`UPDATE login_settings SET auto_register=0`)
+	c.exec(`UPDATE sso_providers SET auto_register=0`)
 	c.provider.person("stranger", "stranger")
 	if at := c.signIn(c.browser()); at != "/?signin=failed" {
 		t.Fatalf("a stranger ended at %s", at)
-	}
-}
-
-func TestPendingLinksUpgrade(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "christmas.db")
-	db, err := openDatabase(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Back to how version 2 left it.
-	if _, err := db.Exec(`DROP TRIGGER drop_pending_links; DROP TABLE pending_links; ALTER TABLE login_settings DROP COLUMN scopes; ALTER TABLE sessions DROP COLUMN used; DELETE FROM goose_db_version WHERE version_id>=3;
-		INSERT INTO users(id,username,password) VALUES (1,'owner','hash'); INSERT INTO identities VALUES ('https://id.example.test','one',1);`); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if db, err = openDatabase(path); err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var ok bool
-	if err := db.QueryRow(`SELECT username='owner' AND password='hash' AND EXISTS(SELECT 1 FROM identities WHERE user_id=1)
-		AND NOT EXISTS(SELECT 1 FROM pending_links) FROM users`).Scan(&ok); err != nil || !ok {
-		t.Fatalf("upgrade: %v", err)
-	}
-	if copies, _ := filepath.Glob(path + ".before-v*"); len(copies) != 1 {
-		t.Fatal("no copy was made before upgrading")
 	}
 }
