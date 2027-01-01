@@ -1,0 +1,86 @@
+/* Every colour in the app. Components use these names, never a colour of their own.
+   The ornaments in ornament.ts are pictures and keep theirs. */
+:root {
+  --background: light-dark(#f5f7f6, #191c1a);
+  --surface-muted: light-dark(#eaf0eb, #272e29);
+  --surface-shadow: 0 3px 10px light-dark(#182c2009, #0003);
+  --danger-hover: light-dark(#76252d, #a93c46);
+  --masthead-control-border: #83a092;
+  --ink: light-dark(#1b302c, #eff2ef);
+  --muted: light-dark(#53625e, #b4beb6);
+  --paper: light-dark(#ffffff, #242725);
+  --input: light-dark(#ffffff, #1d201e);
+  --border: light-dark(#dce4e0, #424943);
+  --wash: light-dark(#edf1e9, #2e3b31);
+  --hover: light-dark(#f2f5ef, #303632);
+  --evergreen: light-dark(#183b2e, #a6e0ba);
+  --primary-fill: light-dark(#14604c, #286344);
+  --primary-hover: light-dark(#326849, #347753);
+  --red: light-dark(#8b302c, #ffa29a);
+  --red-fill: light-dark(#942e36, #9a343d);
+  --error-bg: light-dark(#f9e8e4, #47272a);
+  --error-ink: light-dark(#702723, #ffc2bc);
+
+  /* Native controls */
+  --control-border: light-dark(#aab8af, #657168);
+  --control-hover: light-dark(#798d80, #86968b);
+  --control-disabled-bg: light-dark(#eef1ee, #252a27);
+  --control-disabled-ink: light-dark(#657169, #a1aea4);
+  --focus-ring: light-dark(#2c7350, #99d6b2);
+
+  /* Text on a filled button, shadows and overlays */
+  --on-fill: white;
+  --snow-scene: #165044;
+  --dialog-shadow: 0 18px 55px #101c1460;
+  --dialog-backdrop: #0d1812a6;
+  --toast-shadow: 0 6px 24px #0003;
+  --menu-shadow: 0 4px 12px #0004;
+  --picker-shadow: 0 8px 24px light-dark(#1b312327, #0007);
+  --bar-shadow: 0 5px 28px #082c2533;
+  --avatar-edge: #ffffff80;
+  --avatar-edge-hover: #ffffffb3;
+
+  /* Gifts: brand, the winter scene, cards, statuses and givers */
+  --split-ink: light-dark(#364e8d, #bbcdf9);
+  --split-wash: light-dark(#f3f6fd,#2a3142);
+  --brand-tree: light-dark(#14604c, #a6e0ba);
+  --brand-gift: light-dark(#cd4146, #fa8888);
+  --add-fill: #be3740;
+  --add-hover: #a52931;
+  --scene: linear-gradient(110deg,#205e51,#10473d 45%,#195448);
+  --scene-short: linear-gradient(110deg,#205e51,#10473d);
+  --scene-line: #ffffff40;
+  --scene-track: #ffffff30;
+  --scene-track-strong: #ffffff38;
+  --scene-hover: #ffffff18;
+  --scene-control-hover: #ffffff1a;
+  --scene-icon: #f7d294;
+  --scene-muted: #d6ebe0;
+  --scene-done: #a6e0ba;
+  --stage-purchased: #abd5ff;
+  --stage-received: #81e3ea;
+  --stage-wrapped: #90e7b4;
+  --card-green: light-dark(#e2f2e9,#203d33);
+  --card-red: light-dark(#fce9e7,#492e32);
+  --card-blue: light-dark(#e4effb,#26394d);
+  --card-gold: light-dark(#fcf0d7,#473922);
+  --card-violet: light-dark(#f1eafa,#392f47);
+  --card-teal: light-dark(#e1f3f3,#193e42);
+  --card-button: light-dark(#ffffffbc,#ffffff14);
+  --card-button-edge: #162e2915;
+  --status-idea: light-dark(#8a5818,#ffcf91);
+  --status-wrapped: light-dark(#167052,#87deb9);
+  --status-received: light-dark(#00717b,#83e1eb);
+  --status-purchased: light-dark(#305f9b,#a2ceff);
+  --status-wish: light-dark(#7752a2,#d6b3ff);
+  --giver-ink: light-dark(#635279,#dfcaef);
+  --giver-santa: light-dark(#ad2431, #ffadb3);
+  --giver-santa-wash: light-dark(#fbe2e4, #56292f);
+  --giver-gg: light-dark(#194f9a, #a9cfff);
+  --giver-gg-wash: light-dark(#dfedff, #233e60);
+  --giver-home: light-dark(#764021, #ecc4a4);
+  --giver-home-wash: light-dark(#f1e2d4, #503523);
+  --selected-wash: light-dark(#e6f4ee,#204035);
+  --stocking-ink: light-dark(#97234e, #ffb5cc);
+  --stocking-wash: light-dark(#fae4ec, #542838);
+}
