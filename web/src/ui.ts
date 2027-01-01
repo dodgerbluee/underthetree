@@ -85,7 +85,7 @@ export const keepUnsavedEdits: CanDeactivateFn<unknown> = async () => {
       </fieldset>
     </dialog>
     <dialog #discard class="tracker-dialog compact" aria-label="Discard changes?" (cancel)="$event.preventDefault(); reply(false)"
-      (close)="reply(false)" (keydown.escape)="$event.preventDefault(); reply(false)">
+      (close)="discard.open || reply(false)" (keydown.escape)="$event.preventDefault(); reply(false)">
       <header class="dialog-heading"><h2>Discard changes?</h2></header>
       <div class="dialog-body">
         <p>What you entered has not been saved.</p>
