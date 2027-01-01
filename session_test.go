@@ -2,7 +2,9 @@ package main
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -85,4 +87,40 @@ func TestUpgradeKeepsPeopleSignedIn(t *testing.T) {
 	defer db.Close()
 	a := &app{db: db, auth: authConfig{origin: "https://gifts.test"}, logs: &logBuffer{}}
 	request(t, a.handler(t.TempDir()), "GET", "/api/groups", "", &http.Cookie{Name: sessionCookie, Value: "open"}, 200)
+}
+
+// Each request passes the administrator check before either changes anything.
+func TestAdminsCannotRemoveEachOther(t *testing.T) {
+	a := testApp(t)
+	h := a.handler(t.TempDir())
+	signedIn(t, a, h, "robin")
+	signedIn(t, a, h, "sam")
+	if _, err := a.db.Exec(`UPDATE users SET instance_admin=1`); err != nil {
+		t.Fatal(err)
+	}
+	robin, sam := account{ID: 1, Username: "robin", Admin: true}, account{ID: 2, Username: "sam", Admin: true}
+	call := func(handler route, actor account, target, body string) int {
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(body))
+		r.SetPathValue("user", target)
+		w := httptest.NewRecorder()
+		handler(w, r, actor)
+		return w.Code
+	}
+	for name, second := range map[string]func() int{
+		"demote": func() int { return call(a.updateAdminUser, sam, "1", `{"username":"robin"}`) },
+		"disable": func() int {
+			return call(a.updateAdminUser, sam, "1", `{"username":"robin","admin":true,"disabled":true}`)
+		},
+		"delete": func() int { return call(a.deleteAdminUser, sam, "1", `{"username":"robin"}`) },
+	} {
+		if code := call(a.updateAdminUser, robin, "2", `{"username":"sam"}`); code != 204 {
+			t.Fatalf("%s: the first change got %d", name, code)
+		}
+		if code := second(); code != 409 {
+			t.Errorf("%s: the last administrator was removed: %d", name, code)
+		}
+		if _, err := a.db.Exec(`UPDATE users SET instance_admin=1, disabled=0`); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
