@@ -41,6 +41,42 @@ test('an administrator adds a person', async ({ page }, { project }) => {
   }
 });
 
+test('an administrator keeps several sign-in providers', async ({ page }, { project }) => {
+  await signIn(page, owner);
+  await page.goto('/admin/sign-in');
+  const names = ['Home', 'Work'].map(name => `${name} ${project.name}`);
+  for (const name of names) {
+    await page.getByRole('button', { name: 'Add provider' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add provider' });
+    await dialog.getByRole('textbox', { name: 'Address' }).fill('https://id.example.com/');
+    await dialog.getByLabel('Client ID').fill('gifts');
+    await dialog.getByLabel('Client secret').fill('made-up-secret');
+    await dialog.getByLabel('Name on the button').fill(name);
+    await dialog.getByLabel('Your current password').fill(owner.password);
+    // Nothing answers at that address, so it can only be saved while it is off.
+    await dialog.getByRole('switch', { name: 'On', exact: true }).uncheck();
+    await dialog.getByRole('button', { name: 'Add provider' }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await expect(page.getByRole('button', { name: `Edit ${names[1]}` })).toBeVisible();
+  await checkScreen(page);
+  await page.getByRole('button', { name: `Edit ${names[1]}` }).click();
+  const edit = page.getByRole('dialog', { name: `Edit ${names[1]}` });
+  await edit.getByLabel('Name on the button').fill(names[0]);
+  await edit.getByRole('button', { name: 'Save provider' }).click();
+  await expect(edit.getByRole('alert')).toContainText('already has that name');
+  await edit.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('dialog', { name: 'Discard changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+  for (const name of names) {
+    await page.getByRole('button', { name: `Remove ${name}` }).click();
+    const question = page.getByRole('dialog', { name: `Remove ${name}?` });
+    await expect(question).toContainText('Nobody is connected to it. To pause it, turn it off in Edit.');
+    await checkScreen(page);
+    await question.getByRole('button', { name: 'Remove provider' }).click();
+    await expect(page.getByRole('button', { name: `Edit ${name}` })).toBeHidden();
+  }
+});
+
 test('a person plans their gifts', async ({ page }, { project }) => {
   await signIn(page, personFor(project.name));
   await page.getByRole('button', { name: 'Add group' }).click();

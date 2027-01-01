@@ -41,20 +41,23 @@ type providerCheck struct {
 }
 
 func (a *app) testLoginProvider(w http.ResponseWriter, r *http.Request, _ account) {
-	var input struct{ Issuer, ClientID, ClientSecret string }
+	var input struct {
+		Provider                       int64 // The one being edited, or 0 for a new one.
+		Issuer, ClientID, ClientSecret string
+	}
 	if !decode(w, r, &input) {
 		return
 	}
-	saved, err := a.settings(r.Context())
-	if err != nil {
+	saved, err := a.provider(r.Context(), input.Provider)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		serverError(w, err)
 		return
 	}
-	s := loginSettings{Issuer: strings.TrimSpace(input.Issuer), ClientID: strings.TrimSpace(input.ClientID), Secret: input.ClientSecret}
+	s := loginProvider{Issuer: strings.TrimSpace(input.Issuer), ClientID: strings.TrimSpace(input.ClientID), Secret: input.ClientSecret}
 	// The saved secret only ever goes to the address it was saved for.
-	if s.Secret == "" && s.Issuer == saved.Issuer && s.ClientID == saved.ClientID {
+	if s.Secret == "" && saved.ID != 0 && s.Issuer == saved.Issuer && s.ClientID == saved.ClientID {
 		s.Secret = saved.Secret
-		if s.Secret == "" && s.Issuer != "" {
+		if s.Secret == "" {
 			reply(w, 200, providerCheck{new(bool), "The saved client secret can't be read any more. Enter it again."})
 			return
 		}
@@ -68,7 +71,7 @@ func (a *app) testLoginProvider(w http.ResponseWriter, r *http.Request, _ accoun
 
 // checkProvider tries the settings without anyone signing in. A made-up code shows whether the provider
 // knows the client: it checks the client first, so only a complaint about the code means the rest is right.
-func (a *app) checkProvider(ctx context.Context, s loginSettings) providerCheck {
+func (a *app) checkProvider(ctx context.Context, s loginProvider) providerCheck {
 	works, fails := true, false
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -119,10 +122,14 @@ func (a *app) checkProvider(ctx context.Context, s loginSettings) providerCheck 
 	return result
 }
 
-// disconnectUser removes someone else's single sign-on and signs them out everywhere. Your own is
+// disconnectUser removes one provider from someone else's account and signs them out everywhere. Your own is
 // under Settings > Account, where it asks for your password.
 func (a *app) disconnectUser(w http.ResponseWriter, r *http.Request, actor account) {
 	id, ok := pathID(w, r, "user")
+	if !ok {
+		return
+	}
+	provider, ok := pathID(w, r, "provider")
 	if !ok {
 		return
 	}
@@ -146,15 +153,25 @@ func (a *app) disconnectUser(w http.ResponseWriter, r *http.Request, actor accou
 		serverError(w, err)
 		return
 	}
-	if !user.HasOIDC {
-		problem(w, 404, "This account has no linked SSO sign-in.")
+	var name string
+	err = tx.QueryRow(`SELECT p.name FROM `+currentConnections+` WHERE c.user_id=? AND p.id=?`, id, provider).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, notConnected)
+		return
+	}
+	if err != nil {
+		serverError(w, err)
 		return
 	}
 	if !user.HasPassword {
 		problem(w, 409, "Set a password first, or they can't get in.")
 		return
 	}
-	for _, table := range []string{"identities", "pending_links", "sessions"} {
+	if _, err := tx.Exec(`DELETE FROM sso_connections WHERE user_id=? AND provider_id=?`, id, provider); err != nil {
+		serverError(w, err)
+		return
+	}
+	for _, table := range []string{"pending_links", "sessions"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, id); err != nil {
 			serverError(w, err)
 			return
@@ -164,6 +181,6 @@ func (a *app) disconnectUser(w http.ResponseWriter, r *http.Request, actor accou
 		serverError(w, err)
 		return
 	}
-	slog.Info("Disconnected single sign-on", "username", user.Username, "by", actor.Username)
+	slog.Info("Disconnected single sign-on", "username", user.Username, "provider", name, "by", actor.Username)
 	w.WriteHeader(204)
 }

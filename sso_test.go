@@ -7,45 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 )
-
-func TestScopesUpgrade(t *testing.T) {
-	for issuer, want := range map[string]string{"https://id.example.test": "openid,profile", "": newProviderScopes} {
-		path := filepath.Join(t.TempDir(), "christmas.db")
-		db, err := openDatabase(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Back to how version 3 left it.
-		if _, err := db.Exec(`ALTER TABLE login_settings DROP COLUMN scopes; ALTER TABLE sessions DROP COLUMN used; DELETE FROM goose_db_version WHERE version_id>=4`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(`INSERT INTO login_settings(id,oidc_enabled,provider_name,issuer,client_id) VALUES (1,1,'Kept',?,'client')`, issuer); err != nil {
-			t.Fatal(err)
-		}
-		db.Close()
-		if db, err = openDatabase(path); err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		s, err := (&app{db: db}).settings(t.Context())
-		if err != nil || s.Scopes != want || s.AutoRegister != (issuer != "") || s.Name != "Kept" || !s.Enabled {
-			t.Fatalf("upgrade with issuer %q: %+v %v", issuer, s, err)
-		}
-		if copies, _ := filepath.Glob(path + ".before-v*"); len(copies) != 1 {
-			t.Fatal("no copy was made before upgrading")
-		}
-	}
-	if s, err := testApp(t).settings(t.Context()); err != nil || s.Scopes != newProviderScopes || s.AutoRegister {
-		t.Fatalf("a new install starts with %+v: %v", s, err)
-	}
-}
 
 func TestCleanScopes(t *testing.T) {
 	for text, want := range map[string]string{
@@ -87,34 +54,34 @@ func TestScopesAreSavedAndSent(t *testing.T) {
 		t.Fatalf("an existing provider is asked for %q", got)
 	}
 	// Changing them needs no password. Leaving them out keeps them.
-	c.send(owner, "PUT", "/api/admin/login", `{"revision":1,"scopes":"email, groups",`+provider+`}`, 204)
-	c.send(owner, "PUT", "/api/admin/login", `{"revision":2,`+provider+`}`, 204)
+	c.send(owner, "PUT", "/api/admin/providers/1", `{"revision":1,"scopes":"email, groups",`+provider+`}`, 204)
+	c.send(owner, "PUT", "/api/admin/providers/1", `{"revision":2,`+provider+`}`, 204)
 	if got := sent(); got != "openid email groups" {
 		t.Fatalf("asked for %q", got)
 	}
-	c.send(owner, "PUT", "/api/admin/login", `{"revision":3,"scopes":"bad\"scope",`+provider+`}`, 400)
-	c.send(owner, "PUT", "/api/admin/login", `{"revision":3,"scopes":"`+strings.Repeat("a", 1001)+`",`+provider+`}`, 400)
-	if got := c.send(owner, "GET", "/api/admin/login", "", 200); !strings.Contains(got, `"scopes":"openid,email,groups"`) {
+	c.send(owner, "PUT", "/api/admin/providers/1", `{"revision":3,"scopes":"bad\"scope",`+provider+`}`, 400)
+	c.send(owner, "PUT", "/api/admin/providers/1", `{"revision":3,"scopes":"`+strings.Repeat("a", 1001)+`",`+provider+`}`, 400)
+	if got := c.send(owner, "GET", "/api/admin/providers", "", 200); !strings.Contains(got, `"scopes":"openid,email,groups"`) {
 		t.Fatal(got)
 	}
 	for _, name := range []string{"", "  "} {
-		if got := c.send(owner, "PUT", "/api/admin/login", `{"revision":3,`+strings.Replace(provider, `"name":"SSO"`, `"name":"`+name+`"`, 1)+`}`, 400); !strings.Contains(got, "name on the button") {
+		if got := c.send(owner, "PUT", "/api/admin/providers/1", `{"revision":3,`+strings.Replace(provider, `"name":"SSO"`, `"name":"`+name+`"`, 1)+`}`, 400); !strings.Contains(got, "name on the button") {
 			t.Fatal(got)
 		}
 	}
 	// Even one that stays off needs its secret, and a new address needs it again.
 	for _, missing := range []string{`"issuer":"https://new.example.test","clientId":"client"`, `"issuer":"` + c.provider.URL + `","clientId":"other"`, `"issuer":"","clientId":"client","clientSecret":"x"`} {
-		if got := c.send(owner, "PUT", "/api/admin/login", `{"revision":3,"name":"SSO","current":"`+connectPassword+`",`+missing+`}`, 400); !strings.Contains(got, "client secret") {
+		if got := c.send(owner, "PUT", "/api/admin/providers/1", `{"revision":3,"name":"SSO","current":"`+connectPassword+`",`+missing+`}`, 400); !strings.Contains(got, "client secret") {
 			t.Fatal(got)
 		}
 	}
 	// With its key file lost it can still be turned off.
 	c.a.key = []byte(strings.Repeat("k", 32))
-	c.send(owner, "PUT", "/api/admin/login", `{"revision":3,`+strings.Replace(provider, "true", "false", 1)+`}`, 204)
-	// The next provider starts afresh.
-	c.send(owner, "PUT", "/api/admin/login", `{"revision":4,"autoRegister":true}`, 204)
-	if got := c.text(`SELECT scopes || auto_register FROM login_settings`); got != newProviderScopes+"0" {
-		t.Fatalf("after removing it: %q", got)
+	c.send(owner, "PUT", "/api/admin/providers/1", `{"revision":3,`+strings.Replace(provider, "true", "false", 1)+`}`, 204)
+	// What could not be read is kept, in case the key file comes back.
+	c.a.key = make([]byte, 32)
+	if p, err := c.a.provider(t.Context(), 1); err != nil || p.Secret != "secret" {
+		t.Fatalf("the secret is %q: %v", p.Secret, err)
 	}
 }
 
@@ -195,7 +162,7 @@ func TestProviderTest(t *testing.T) {
 			if _, err := a.db.Exec(`INSERT INTO users(id,username,instance_admin) VALUES (1,'owner',1),(2,'member',0)`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := a.db.Exec(`INSERT INTO login_settings(id,issuer,client_id,client_secret) VALUES (1,?,'client',?)`, provider.URL, secret); err != nil {
+			if _, err := a.db.Exec(`INSERT INTO sso_providers(identifier,name,issuer,client_id,client_secret) VALUES ('sso','SSO',?,'client',?)`, provider.URL, secret); err != nil {
 				t.Fatal(err)
 			}
 			handler := a.handler(t.TempDir())
@@ -204,7 +171,7 @@ func TestProviderTest(t *testing.T) {
 			})
 			login := func(id int64) *http.Cookie {
 				w := httptest.NewRecorder()
-				if err := a.newSession(w, httptest.NewRequest("GET", "/", nil), id, -1); err != nil {
+				if err := a.newSession(w, httptest.NewRequest("GET", "/", nil), id, nil); err != nil {
 					t.Fatal(err)
 				}
 				return sessionFrom(t, w)
@@ -213,8 +180,8 @@ func TestProviderTest(t *testing.T) {
 			if !strings.Contains(body, `"issuer"`) {
 				body = strings.TrimSuffix(`"issuer":"`+provider.URL+`",`+body, ",")
 			}
-			request(t, h, "POST", "/api/admin/login/test", "{"+body+"}", login(2), 403)
-			w := request(t, h, "POST", "/api/admin/login/test", "{"+body+"}", login(1), 200)
+			request(t, h, "POST", "/api/admin/providers/test", `{"provider":1,`+body+"}", login(2), 403)
+			w := request(t, h, "POST", "/api/admin/providers/test", `{"provider":1,`+body+"}", login(1), 200)
 			var got providerCheck
 			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 				t.Fatal(err)
@@ -226,7 +193,7 @@ func TestProviderTest(t *testing.T) {
 				// A lost key file leaves a secret that cannot be read.
 				a.key = []byte(strings.Repeat("k", 32))
 				if !strings.Contains(test.body, `"clientSecret":"typed"`) {
-					w := request(t, h, "POST", "/api/admin/login/test", "{"+body+"}", login(1), 200)
+					w := request(t, h, "POST", "/api/admin/providers/test", `{"provider":1,`+body+"}", login(1), 200)
 					if !strings.Contains(w.Body.String(), `"works":false,"reason":"The saved client secret can't be read any more`) {
 						t.Fatal(w.Body)
 					}
@@ -252,8 +219,8 @@ func TestAdminDisconnects(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(&logHandler{Handler: slog.NewTextHandler(io.Discard, nil), buffer: c.a.logs}))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	c.exec(`INSERT INTO identities VALUES ('https://id.example.test','one',1),('https://id.example.test','four',4);
-		INSERT INTO pending_links VALUES ('waiting','https://id.example.test','more',5,1,unixepoch()+600),('other','https://id.example.test','alex',2,1,unixepoch()+600)`)
+	c.exec(`INSERT INTO sso_connections(provider_id,user_id,issuer,subject) SELECT id,1,issuer,'one' FROM sso_providers UNION ALL SELECT id,4,issuer,'four' FROM sso_providers;
+		INSERT INTO pending_links VALUES ('waiting',1,1,'more',5,unixepoch()+600),('other',1,1,'alex',2,unixepoch()+600)`)
 	login := func(name string) *http.Client {
 		b := c.browser()
 		c.send(b, "POST", "/api/auth/login", `{"username":"`+name+`","password":"`+connectPassword+`"}`, 204)
@@ -261,11 +228,11 @@ func TestAdminDisconnects(t *testing.T) {
 	}
 	owner, alex, phone, laptop := login("owner"), login("Alex"), login("linked"), login("linked")
 	state := func() string {
-		return c.text(`SELECT (SELECT group_concat(user_id) FROM (SELECT user_id FROM identities ORDER BY user_id)) || ' ' ||
+		return c.text(`SELECT (SELECT group_concat(user_id) FROM (SELECT user_id FROM sso_connections ORDER BY user_id)) || ' ' ||
 			(SELECT group_concat(user_id) FROM (SELECT user_id FROM sessions ORDER BY user_id)) || ' ' || (SELECT group_concat(user_id) FROM (SELECT user_id FROM pending_links ORDER BY user_id))`)
 	}
 	const before = "1,4,5 1,2,5,5 2,5"
-	path := func(id string) string { return "/api/admin/users/" + id + "/sso" }
+	path := func(id string) string { return "/api/admin/users/" + id + "/sso/1" }
 	c.send(c.browser(), "DELETE", path("5"), "", 401)
 	c.send(alex, "DELETE", path("5"), "", 403)
 	if got := c.send(owner, "DELETE", path("1"), "", 403); !strings.Contains(got, "Settings") {
@@ -290,7 +257,7 @@ func TestAdminDisconnects(t *testing.T) {
 	login("linked")
 	logged := false
 	for _, entry := range c.a.logs.recent(slog.LevelDebug) {
-		logged = logged || entry.Message == "Disconnected single sign-on" && strings.Contains(entry.Detail, "username: linked\nby: owner")
+		logged = logged || entry.Message == "Disconnected single sign-on" && strings.Contains(entry.Detail, "username: linked\nprovider: Example SSO\nby: owner")
 	}
 	if !logged {
 		t.Fatal("it was not logged")

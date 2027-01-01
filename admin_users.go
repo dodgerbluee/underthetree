@@ -10,6 +10,14 @@ import (
 func (a *app) listAdminUsers(w http.ResponseWriter, r *http.Request, _ account) {
 	rows, err := a.db.QueryContext(r.Context(), `SELECT `+accountColumns+` FROM users ORDER BY username`)
 	users, err := collect(rows, err, func(row *sql.Rows, user *account) error { return row.Scan(user.fields()...) })
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	connections, err := a.connections(r.Context(), 0)
+	for i := range users {
+		users[i].Connections = append([]connection{}, connections[users[i].ID]...)
+	}
 	result(w, users, err)
 }
 
@@ -63,7 +71,7 @@ func (a *app) deleteAdminUser(w http.ResponseWriter, r *http.Request, actor acco
 		return
 	}
 	if _, err := tx.Exec(`INSERT INTO blocked_oidc_identities(issuer,subject)
-		SELECT issuer,subject FROM identities WHERE user_id=? ON CONFLICT DO NOTHING`, id); err != nil {
+		SELECT issuer,subject FROM sso_connections WHERE user_id=? ON CONFLICT DO NOTHING`, id); err != nil {
 		serverError(w, err)
 		return
 	}

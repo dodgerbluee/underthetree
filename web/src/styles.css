@@ -117,6 +117,23 @@ callback-address code { padding: .6rem var(--control-padding); border: 1px solid
 .callback-failed, .provider-test .bad { color: var(--red); }
 .provider-test { display: flex; flex: 1 1 15rem; align-items: center; gap: .75rem; min-width: 0; font-size: .875rem; }
 .provider-test button { flex: none; }
+/* Connected single sign-on providers: a table, which stacks where it has no room. */
+.connections-row > sso-connections, .connections-row > p { flex: 1 1 100%; min-width: 0; }
+sso-connections { container-type: inline-size; }
+.connections { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.connections th { padding: .4rem .75rem .4rem 0; color: var(--muted); font-size: .8125rem; font-weight: 600; text-align: left; }
+.connections td { padding: .5rem .75rem .5rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.connections td:last-child { width: 1%; padding-right: 0; white-space: nowrap; overflow-wrap: normal; }
+.connections .label { display: none; }
+.connect-row { display: flex; flex: 1 1 100%; align-items: center; justify-content: space-between; gap: .75rem; min-width: 0; padding-top: .75rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+@container (max-width: 520px) {
+  .connections thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .connections, .connections tbody { display: block; }
+  .connections tr { display: grid; gap: .35rem; padding: .75rem 0; border-top: 1px solid var(--border); }
+  .connections td { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: .75rem; padding: 0; border: 0; }
+  .connections td:last-child { display: block; width: auto; }
+  .connections .label { display: block; color: var(--muted); }
+}
 .toasts { inset: auto 1rem calc(1rem + env(safe-area-inset-bottom)) auto; width: min(24rem, calc(100% - 2rem)); margin: 0; padding: 0; border: 0; background: none; overflow: visible; }
 .toast { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .5rem; padding: .3rem .3rem .3rem 1rem; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--paper); color: var(--ink); box-shadow: var(--toast-shadow); }
 .toast.bad { background: var(--error-bg); color: var(--error-ink); }

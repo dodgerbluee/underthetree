@@ -13,28 +13,40 @@ const connectCookie = "gift_connect"
 const connectAge = 10 * time.Minute
 
 var errAccountExists = errors.New("an account with this username already exists")
-var errAlreadyConnected = errors.New("account already has a single sign-on login")
+var errAlreadyConnected = errors.New("account is already connected to this provider")
 
 // pendingLink is a first single sign-on whose username is already taken here. It is stored
 // under the hash of a cookie, so only the browser that signed in can finish it.
 type pendingLink struct {
-	issuer, subject    string
-	userID, revision   int64
+	provider           loginProvider // as it was when the sign-in started
+	subject            string
+	userID             int64
 	username, password string
 	disabled, linked   bool
 }
 
-func (a *app) savePendingLink(w http.ResponseWriter, r *http.Request, userID, revision int64, issuer, subject string) error {
+func (a *app) savePendingLink(w http.ResponseWriter, r *http.Request, userID int64, s loginProvider, subject string) error {
 	token, err := randomToken()
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	if _, err := a.db.ExecContext(r.Context(), `DELETE FROM pending_links WHERE expires<=? OR (issuer=? AND subject=?)`, now.Unix(), issuer, subject); err != nil {
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
 		return err
 	}
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO pending_links(token,issuer,subject,user_id,revision,expires) VALUES (?,?,?,?,?,?)`,
-		tokenHash(token), issuer, subject, userID, revision, now.Add(connectAge).Unix()); err != nil {
+	defer tx.Rollback()
+	if err := checkProviderUnchanged(tx, s.ID, s.Revision); err != nil {
+		return err
+	}
+	now := time.Now()
+	if _, err := tx.Exec(`DELETE FROM pending_links WHERE expires<=? OR (provider_id=? AND subject=?)`, now.Unix(), s.ID, subject); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO pending_links(token,provider_id,revision,subject,user_id,expires) VALUES (?,?,?,?,?,?)`,
+		tokenHash(token), s.ID, s.Revision, subject, userID, now.Add(connectAge).Unix()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	a.cookie(w, connectCookie, token, int(connectAge.Seconds()))
@@ -42,17 +54,18 @@ func (a *app) savePendingLink(w http.ResponseWriter, r *http.Request, userID, re
 }
 
 // pendingLink returns sql.ErrNoRows when this browser has nothing waiting.
-func (a *app) pendingLink(r *http.Request, s loginSettings) (pendingLink, error) {
-	var p pendingLink
+func (a *app) pendingLink(r *http.Request) (pendingLink, error) {
+	var l pendingLink
 	cookie, err := r.Cookie(connectCookie)
-	if err != nil || !s.Enabled {
-		return p, sql.ErrNoRows
+	if err != nil {
+		return l, sql.ErrNoRows
 	}
-	err = a.db.QueryRowContext(r.Context(), `SELECT issuer,subject,user_id,revision,username,COALESCE(password,''),disabled,
-  EXISTS(SELECT 1 FROM identities WHERE identities.user_id=users.id)
-  FROM pending_links JOIN users ON users.id=user_id WHERE token=? AND expires>? AND revision=?`, tokenHash(cookie.Value), time.Now().Unix(), s.Revision).
-		Scan(&p.issuer, &p.subject, &p.userID, &p.revision, &p.username, &p.password, &p.disabled, &p.linked)
-	return p, err
+	err = a.db.QueryRowContext(r.Context(), `SELECT `+providerColumns+`,l.subject,l.user_id,username,COALESCE(password,''),disabled,
+  EXISTS(SELECT 1 FROM sso_connections c WHERE c.user_id=users.id AND c.provider_id=p.id AND c.issuer=p.issuer)
+  FROM pending_links l JOIN users ON users.id=l.user_id JOIN sso_providers p ON p.id=l.provider_id AND p.revision=l.revision AND p.enabled
+  WHERE token=? AND expires>?`, tokenHash(cookie.Value), time.Now().Unix()).
+		Scan(append(l.provider.fields(), &l.subject, &l.userID, &l.username, &l.password, &l.disabled, &l.linked)...)
+	return l, err
 }
 
 // refusal says why a password cannot connect this account, or is empty when it can.
@@ -61,7 +74,7 @@ func (p pendingLink) refusal() string {
 	case p.disabled:
 		return "It is disabled, so it cannot be connected. Ask an administrator to enable it."
 	case p.linked:
-		return "It is already connected to another single sign-on login. Ask an administrator to disconnect that one first."
+		return "It is already connected to someone else at " + p.provider.Name + ". Ask an administrator to disconnect that one first."
 	case p.password == "":
 		return "It has no password, so it cannot be connected. Ask an administrator to set one."
 	}
@@ -69,11 +82,6 @@ func (p pendingLink) refusal() string {
 }
 
 func (a *app) finishConnect(w http.ResponseWriter, r *http.Request) {
-	s, err := a.settings(r.Context())
-	if err != nil {
-		serverError(w, err)
-		return
-	}
 	var input struct{ Password string }
 	if !decode(w, r, &input) {
 		return
@@ -82,7 +90,7 @@ func (a *app) finishConnect(w http.ResponseWriter, r *http.Request) {
 		a.cookie(w, connectCookie, "", -1)
 		problem(w, http.StatusGone, "This took too long or was already used. Sign in with single sign-on again.")
 	}
-	p, err := a.pendingLink(r, s)
+	p, err := a.pendingLink(r)
 	if errors.Is(err, sql.ErrNoRows) {
 		expired()
 		return
@@ -120,7 +128,7 @@ func (a *app) finishConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	cookie, _ := r.Cookie(connectCookie)
 	err = a.connectPending(r.Context(), tokenHash(cookie.Value), p)
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errLoginSettingsChanged) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errProviderChanged) {
 		expired()
 		return
 	}
@@ -132,9 +140,9 @@ func (a *app) finishConnect(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	slog.Info("Connected single sign-on", "username", p.username, "address", clientAddress(r))
+	slog.Info("Connected single sign-on", "username", p.username, "provider", p.provider.Name, "address", clientAddress(r))
 	a.cookie(w, connectCookie, "", -1)
-	if err := a.newSession(w, r, p.userID, p.revision); errors.Is(err, errLoginSettingsChanged) || errors.Is(err, errAccountDisabled) {
+	if err := a.newSession(w, r, p.userID, &p.provider); errors.Is(err, errProviderChanged) || errors.Is(err, errAccountDisabled) {
 		problem(w, 409, "The account is connected, but sign-in settings changed. Sign in again.")
 		return
 	} else if err != nil {
@@ -152,7 +160,7 @@ func (a *app) connectPending(ctx context.Context, token string, p pendingLink) e
 		return err
 	}
 	defer tx.Rollback()
-	if err := checkLoginRevision(tx, p.revision); err != nil {
+	if err := checkProviderUnchanged(tx, p.provider.ID, p.provider.Revision); err != nil {
 		return err
 	}
 	// The row is gone if it was used, or if the account changed since the password was checked.
@@ -161,13 +169,13 @@ func (a *app) connectPending(ctx context.Context, token string, p pendingLink) e
 		return err
 	}
 	var linked bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM identities WHERE user_id=?)`, userID).Scan(&linked); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sso_connections WHERE user_id=? AND provider_id=? AND issuer=?)`, userID, p.provider.ID, p.provider.Issuer).Scan(&linked); err != nil {
 		return err
 	}
 	if linked {
 		return errAlreadyConnected
 	}
-	if err := attachIdentity(tx, userID, p.issuer, p.subject); err != nil {
+	if err := attachIdentity(tx, userID, p.provider, p.subject); err != nil {
 		return err
 	}
 	return tx.Commit()

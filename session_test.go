@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,18 +70,9 @@ func TestUnusedSessionsEnd(t *testing.T) {
 }
 
 func TestUpgradeKeepsPeopleSignedIn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "christmas.db")
+	path := databaseAt(t, 4, `INSERT INTO users(id,username) VALUES (1,'robin'); INSERT INTO sessions VALUES ('`+tokenHash("open")+`',1,unixepoch()+3600)`)
 	db, err := openDatabase(path)
 	if err != nil {
-		t.Fatal(err)
-	}
-	// Back to how version 4 left it.
-	if _, err := db.Exec(`ALTER TABLE sessions DROP COLUMN used; DELETE FROM goose_db_version WHERE version_id>=5;
-		INSERT INTO users(id,username) VALUES (1,'robin'); INSERT INTO sessions VALUES (?,1,unixepoch()+3600)`, tokenHash("open")); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if db, err = openDatabase(path); err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()

@@ -2,7 +2,8 @@ import { DatePipe, TitleCasePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink, RouterLinkActive } from '@angular/router';
-import { Page, Theme, api, nameOf } from './core';
+import { SsoConnections } from './connections';
+import { Connection, Page, Theme, api, nameOf } from './core';
 import { Crop, drawCrop, wholePicture } from './crop';
 import { PictureCrop } from './picture-crop';
 import { ModalActions, TrackerModal } from './ui';
@@ -15,7 +16,7 @@ const linkResults: Record<string, string> = {
 @Component({
   selector: 'settings-page',
   changeDetection: ChangeDetectionStrategy.Eager,
-  imports: [DatePipe, TitleCasePipe, FormsModule, RouterLink, RouterLinkActive, PictureCrop, TrackerModal, ModalActions],
+  imports: [DatePipe, TitleCasePipe, FormsModule, RouterLink, RouterLinkActive, PictureCrop, TrackerModal, ModalActions, SsoConnections],
   templateUrl: './settings.html'
 })
 export class SettingsPage extends Page implements OnInit {
@@ -29,6 +30,8 @@ export class SettingsPage extends Page implements OnInit {
   modal?: 'profile' | 'avatar' | 'password' | 'connect' | 'disconnect' | 'delete';
   /** Why this account cannot be deleted, empty when it can, or missing while that is unknown. */
   deletion?: { refusal: string };
+  /** The provider being connected or disconnected. */
+  chosen = { id: 0, identifier: '', name: '' };
   profile = { displayName: '', username: '', email: '', password: '' };
   password = { current: '', next: '', confirm: '' };
   avatar: { name: string; image?: ImageBitmap; crop: Crop } = { name: '', crop: wholePicture };
@@ -50,6 +53,11 @@ export class SettingsPage extends Page implements OnInit {
 
   get user() { return this.store.user; }
 
+  /** Providers to sign in with that this account is not connected to. */
+  get connectable() {
+    return this.store.session?.providers.filter(provider => !this.user?.connections.some(item => item.providerId === provider.id)) ?? [];
+  }
+
   /** Without a password there is nothing to confirm changes with. */
   get noPassword() {
     return this.user?.admin ? 'Another administrator, or the reset command, can set a password for you.' : 'An administrator can set a password for you.';
@@ -61,10 +69,11 @@ export class SettingsPage extends Page implements OnInit {
     return !!user?.hasPassword && (this.profile.username.trim() !== user.username || this.profile.email.trim() !== user.email);
   }
 
-  open(modal: NonNullable<SettingsPage['modal']>) {
+  open(modal: NonNullable<SettingsPage['modal']>, provider?: Connection | SettingsPage['chosen']) {
     const user = this.user;
     if (!user) return;
     this.error = '';
+    if (provider) this.chosen = 'id' in provider ? provider : { id: provider.providerId, identifier: '', name: provider.name };
     this.profile = { displayName: user.displayName, username: user.username, email: user.email, password: '' };
     this.password = { current: '', next: '', confirm: '' };
     this.avatar = { name: '', crop: wholePicture };
@@ -151,7 +160,7 @@ export class SettingsPage extends Page implements OnInit {
 
   connect() {
     return this.act(async () => {
-      const { url } = await api<{ url: string }>('/auth/oidc/link', 'POST', { password: this.password.current });
+      const { url } = await api<{ url: string }>('/auth/oidc/link', 'POST', { provider: this.chosen.identifier, password: this.password.current });
       this.close();
       location.assign(url);
     });
@@ -159,7 +168,7 @@ export class SettingsPage extends Page implements OnInit {
 
   disconnect() {
     return this.act(async () => {
-      await api('/account/sso', 'DELETE', { password: this.password.current });
+      await api('/account/sso/' + this.chosen.id, 'DELETE', { password: this.password.current });
       await this.store.load();
       this.close();
     });

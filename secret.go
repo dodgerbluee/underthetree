@@ -62,7 +62,7 @@ func createKey(path string) ([]byte, error) {
 }
 
 func (a *app) secretsSealed() (sealed bool, err error) {
-	err = a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_settings WHERE client_secret LIKE ?)`, sealedPrefix+"%").Scan(&sealed)
+	err = a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sso_providers WHERE client_secret LIKE ?)`, sealedPrefix+"%").Scan(&sealed)
 	return sealed, err
 }
 

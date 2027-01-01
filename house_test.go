@@ -56,12 +56,12 @@ func TestUpgradeKeepsDataAndBacksUp(t *testing.T) {
 	if admins != "boss" || name != "first" || password != "hash-1" || gift != "Book" {
 		t.Fatalf("after upgrade: %q %q %q %q", admins, name, password, gift)
 	}
-	s, err := a.settings(context.Background())
+	s, err := a.provider(context.Background(), 1)
 	if err != nil || s.Secret != "plain-secret" || !s.Enabled {
 		t.Fatalf("sign-in settings were not kept: %v", err)
 	}
 	var stored string
-	if err := db.QueryRow(`SELECT client_secret FROM login_settings`).Scan(&stored); err != nil || strings.Contains(stored, "plain-secret") {
+	if err := db.QueryRow(`SELECT client_secret FROM sso_providers`).Scan(&stored); err != nil || strings.Contains(stored, "plain-secret") {
 		t.Fatal("the client secret is still readable in the database")
 	}
 	if err := a.scrub(context.Background()); err != nil {
@@ -255,7 +255,7 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const users, provider = "/api/admin/users", "/api/admin/login"
+	const users, providers, provider = "/api/admin/users", "/api/admin/providers", "/api/admin/providers/1"
 	for name, change := range map[string]struct {
 		method, path, body string
 		done               int
@@ -264,6 +264,7 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 		"make an administrator":    {"PUT", users + "/2", `"username":"alex","admin":true`, 204},
 		"set a password in a form": {"PUT", users + "/2", `"username":"alex","password":"a-new-password"`, 204},
 		"set a password":           {"PUT", users + "/2/password", `"password":"a-new-password"`, 204},
+		"add a provider":           {"POST", providers, `"name":"Other","issuer":"https://other.example.test","clientId":"client","clientSecret":"secret"`, 204},
 		"change provider address":  {"PUT", provider, `"revision":1,"name":"SSO","issuer":"https://other.example.test","clientId":"client","clientSecret":"secret"`, 204},
 		"change provider client":   {"PUT", provider, `"revision":1,"name":"SSO","issuer":"https://127.0.0.1:1","clientId":"other","clientSecret":"secret"`, 204},
 		"change provider secret":   {"PUT", provider, `"revision":1,"name":"SSO","issuer":"https://127.0.0.1:1","clientId":"client","clientSecret":"other"`, 204},
@@ -279,7 +280,7 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := a.db.Exec(`INSERT INTO login_settings(id,oidc_enabled,issuer,client_id,client_secret) VALUES (1,0,'https://127.0.0.1:1','client',?)`, secret); err != nil {
+			if _, err := a.db.Exec(`INSERT INTO sso_providers(identifier,name,issuer,client_id,client_secret) VALUES ('sso','SSO','https://127.0.0.1:1','client',?)`, secret); err != nil {
 				t.Fatal(err)
 			}
 			h := a.handler(t.TempDir())
@@ -291,7 +292,7 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 			state := func() (all string) {
 				t.Helper()
 				if err := a.db.QueryRow(`SELECT (SELECT count(*) FROM sessions) || group_concat(username || instance_admin || disabled || COALESCE(password,''))
-					|| (SELECT revision || oidc_enabled || issuer || client_id || client_secret FROM login_settings) FROM users`).Scan(&all); err != nil {
+					|| (SELECT group_concat(name || revision || enabled || issuer || client_id || client_secret) FROM sso_providers) FROM users`).Scan(&all); err != nil {
 					t.Fatal(err)
 				}
 				return all
@@ -353,14 +354,14 @@ func TestLastingAdminAccessNeedsYourPassword(t *testing.T) {
 
 	// Adding a provider asks. Renaming it, turning it off and removing it do not.
 	const added = `"name":"SSO","issuer":"https://id.example.test","clientId":"client","clientSecret":"secret"`
-	request(t, h, "PUT", provider, `{"revision":0,`+added+`}`, owner, 400)
-	request(t, h, "PUT", provider, `{"revision":0,`+added+`,"current":"acting-admin-password"}`, owner, 204)
+	request(t, h, "POST", providers, `{`+added+`}`, owner, 400)
+	request(t, h, "POST", providers, `{`+added+`,"current":"acting-admin-password"}`, owner, 204)
 	request(t, h, "PUT", provider, `{"revision":1,"name":"New name","issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
-	if _, err := a.db.Exec(`UPDATE login_settings SET oidc_enabled=1`); err != nil {
+	if _, err := a.db.Exec(`UPDATE sso_providers SET enabled=1`); err != nil {
 		t.Fatal(err)
 	}
 	request(t, h, "PUT", provider, `{"revision":2,"name":"SSO","issuer":"https://id.example.test","clientId":"client"}`, owner, 204)
-	request(t, h, "PUT", provider, `{"revision":3}`, owner, 204)
+	request(t, h, "DELETE", provider, "", owner, 204)
 }
 
 func TestConfirmingIsLimitedPerSession(t *testing.T) {
@@ -382,7 +383,7 @@ func TestConfirmingIsLimitedPerSession(t *testing.T) {
 		request(t, h, "PUT", profile, `{"username":"al","password":"wrong"}`, stolen, 400)
 	}
 	request(t, h, "PUT", profile, right, stolen, 429)
-	request(t, h, "DELETE", "/api/account/sso", `{"password":"confirming-password"}`, stolen, 429)
+	request(t, h, "DELETE", "/api/account/sso/1", `{"password":"confirming-password"}`, stolen, 429)
 
 	// Guesses at signing in do not count against an open session, nor the other way round.
 	login()
@@ -401,13 +402,12 @@ func TestConfirmingIsLimitedPerSession(t *testing.T) {
 func TestNothingToConfirmWith(t *testing.T) {
 	a := testApp(t)
 	if _, err := a.db.Exec(`INSERT INTO users(id,username,email) VALUES (1,'alex','alex@example.com');
-		INSERT INTO identities VALUES('https://id.example.test','one',1);
-		INSERT INTO login_settings(id,oidc_enabled,issuer,client_id,client_secret) VALUES (1,1,'https://id.example.test','client','');`); err != nil {
+		` + exampleProvider + `INSERT INTO sso_connections(provider_id,user_id,issuer,subject) VALUES(1,1,'https://id.example.test','one');`); err != nil {
 		t.Fatal(err)
 	}
 	h := a.handler(t.TempDir())
 	w := httptest.NewRecorder()
-	if err := a.newSession(w, httptest.NewRequest("GET", "/", nil), 1, -1); err != nil {
+	if err := a.newSession(w, httptest.NewRequest("GET", "/", nil), 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	alex := sessionFrom(t, w)
@@ -424,7 +424,7 @@ func TestNothingToConfirmWith(t *testing.T) {
 			{"PUT", "/api/account/profile", `{"username":"alex","email":"al@example.com"}`},
 			{"PUT", "/api/account/password", `{"current":"","password":"a-new-password"}`},
 			{"POST", "/api/auth/oidc/link", `{"password":""}`},
-			{"DELETE", "/api/account/sso", `{"password":""}`},
+			{"DELETE", "/api/account/sso/1", `{"password":""}`},
 		} {
 			if got := request(t, h, change[0], change[1], change[2], alex, 403).Body.String(); !strings.Contains(got, want) {
 				t.Fatalf("%s %s: got %s", change[0], change[1], got)
@@ -434,7 +434,7 @@ func TestNothingToConfirmWith(t *testing.T) {
 	request(t, h, "PUT", "/api/account/profile", `{"displayName":"Alex R","username":"alex","email":"alex@example.com"}`, alex, 204)
 	var ok bool
 	if err := a.db.QueryRow(`SELECT username='alex' AND email='alex@example.com' AND display_name='Alex R' AND password IS NULL
-		AND EXISTS(SELECT 1 FROM identities) FROM users`).Scan(&ok); err != nil || !ok {
+		AND EXISTS(SELECT 1 FROM sso_connections) FROM users`).Scan(&ok); err != nil || !ok {
 		t.Fatalf("a refused request changed something, or the new name was not saved: %v", err)
 	}
 }

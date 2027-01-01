@@ -54,18 +54,22 @@
         </div>
         <div class="settings-row">
           <div><strong>Password</strong>
-            <p class="muted settings-help">{{ user.hasPassword ? 'Changing it signs out your other devices.' : 'You sign in with ' + (store.session?.providerName || 'single sign-on') + '. ' + noPassword }}</p>
+            <p class="muted settings-help">{{ user.hasPassword ? 'Changing it signs out your other devices.' : 'You sign in with ' + (user.connections.length === 1 ? user.connections[0].name : 'single sign-on') + '. ' + noPassword }}</p>
           </div>
           @if (user.hasPassword) { <button class="secondary" [disabled]="busy" (click)="open('password')">Change password</button> }
         </div>
-        @if (user.hasOidc || store.session?.oidc) {
-          <div class="settings-row">
-            <div><strong>{{ store.session?.providerName || 'Single sign-on' }}</strong>
-              <span class="badge" [class.good]="user.hasOidc">{{ user.hasOidc ? 'Connected' : 'Not connected' }}</span>
-              <p class="muted settings-help">{{ user.hasOidc && !user.hasPassword ? 'This is your only way to sign in, so it cannot be disconnected.' : !user.hasPassword ? 'Connecting needs a password. ' + noPassword : 'Sign in without typing your password.' }}</p>
-            </div>
-            @if (user.hasOidc) { <button class="secondary" [disabled]="busy || !user.hasPassword" (click)="open('disconnect')">Disconnect</button> }
-            @else { <button class="secondary" [disabled]="busy || !user.hasPassword" (click)="open('connect')">Connect</button> }
+        @if (user.connections.length || connectable.length) {
+          <div class="settings-row connections-row">
+            <div><h3>Single sign-on</h3>
+              <p class="muted settings-help">Sign in with these instead of your password.
+                @if (!user.hasPassword) { Connecting and disconnecting need a password. {{ noPassword }} }</p></div>
+            @if (user.connections.length) {
+              <sso-connections [connections]="user.connections" [disabled]="busy || !user.hasPassword" (disconnect)="open('disconnect', $event)" />
+            } @else { <p class="muted">You have not connected any yet.</p> }
+            @for (provider of connectable; track provider.id) {
+              <div class="connect-row"><strong>{{ provider.name }}</strong>
+                <button class="secondary" [attr.aria-label]="'Connect ' + provider.name" [disabled]="busy || !user.hasPassword" (click)="open('connect', provider)">Connect</button></div>
+            }
           </div>
         }
         <div class="settings-row">
@@ -129,7 +133,7 @@
       </tracker-modal>
     }
     @case ('connect') {
-      <tracker-modal [title]="'Connect ' + (store.session?.providerName ?? '')" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
+      <tracker-modal [title]="'Connect ' + chosen.name" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
         <form (ngSubmit)="connect()">
           <label>Your password for this app <input name="linkPassword" type="password" [(ngModel)]="password.current" autocomplete="current-password" required></label>
           <modal-actions><button class="primary" [disabled]="!password.current">{{ busy ? 'Connecting…' : 'Continue' }}</button></modal-actions>
@@ -137,9 +141,9 @@
       </tracker-modal>
     }
     @case ('disconnect') {
-      <tracker-modal [title]="'Disconnect ' + (store.session?.providerName || 'single sign-on') + '?'" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
+      <tracker-modal [title]="'Disconnect ' + chosen.name + '?'" size="compact" [busy]="busy" [error]="error" [watch]="password" (dismiss)="close()">
         <form (ngSubmit)="disconnect()">
-          <p>You will sign in with your username and password.</p>
+          <p>You will sign in with your password or another provider.</p>
           <label>Current password <input name="unlinkPassword" type="password" autocomplete="current-password" [(ngModel)]="password.current" required></label>
           <modal-actions><button class="danger" [disabled]="!password.current">{{ busy ? 'Working…' : 'Disconnect' }}</button></modal-actions>
         </form>
