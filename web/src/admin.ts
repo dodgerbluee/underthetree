@@ -48,7 +48,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   connection?: Connection;
   provider = { name: '', issuer: '', clientId: '', clientSecret: '', scopes: '', current: '', enabled: true, autoRegister: false };
   /** What Test found, shown beside it. */
-  tested?: { text: string; bad?: boolean };
+  tested?: { text: string; bad?: boolean; good?: boolean };
   private timer?: ReturnType<typeof setInterval>;
 
   ngOnInit() {
@@ -163,13 +163,13 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
 
   private async check(provider = 0, issuer: string, clientId: string, clientSecret = '') {
     const { works, reason } = await api<ProviderCheck>('/admin/providers/test', 'POST', { provider, issuer: issuer.trim(), clientId: clientId.trim(), clientSecret });
-    return { text: works ? 'It works' : reason, bad: works === false };
+    return { text: works ? 'It works' : reason, bad: works === false, good: works === true };
   }
 
   testSaved(item: Provider) {
     return this.act(async () => {
-      const { text, bad } = await this.check(item.id, item.issuer, item.clientId);
-      this.toasts.show(item.name + (text === 'It works' ? ' works' : ': ' + text), bad);
+      const { text, bad, good } = await this.check(item.id, item.issuer, item.clientId);
+      this.toasts.show(item.name + (good ? ' works' : ': ' + text), bad);
     });
   }
 
