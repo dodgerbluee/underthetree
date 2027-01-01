@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"net/http"
+	"strconv"
 )
 
 type giftEvent struct {
@@ -29,11 +30,28 @@ func recordGift(tx *sql.Tx, list, id int64, user account, action string, wholeBu
 	return err
 }
 
+const historyPage = 100
+
+// giftHistory sends the newest changes, or those before the id in "before".
 func (a *app) giftHistory(w http.ResponseWriter, r *http.Request, tx *sql.Tx, list, owner int64, user account) {
+	var before int64
+	if value := r.URL.Query().Get("before"); value != "" {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || id <= 0 {
+			problem(w, 400, "Unknown place in the history")
+			return
+		}
+		before = id
+	}
+	events, err := listHistory(tx, list, before, historyPage)
+	result(w, events, err)
+}
+
+// listHistory reads newest first. A before of 0 starts at the newest, a limit of -1 reads all.
+func listHistory(tx *sql.Tx, list, before int64, limit int) ([]giftEvent, error) {
 	rows, err := tx.Query(`SELECT id,actor,action,recipient,items,created FROM gift_history
- WHERE list_id=? ORDER BY id DESC LIMIT 100`, list)
-	events, err := collect(rows, err, func(row *sql.Rows, e *giftEvent) error {
+ WHERE list_id=? AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?`, list, before, before, limit)
+	return collect(rows, err, func(row *sql.Rows, e *giftEvent) error {
 		return row.Scan(&e.ID, &e.Actor, &e.Action, &e.Recipient, &e.Items, &e.Created)
 	})
-	result(w, events, err)
 }

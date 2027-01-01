@@ -106,6 +106,9 @@ func (a *app) registerAPI(mux *http.ServeMux) {
 	auth("PUT /api/account/profile", a.updateProfile)
 	auth("PUT /api/account/password", a.updatePassword)
 	auth("DELETE /api/account/sso", a.unlinkOwnSSO)
+	auth("GET /api/account/export", a.exportAccount)
+	auth("GET /api/account/deletion", a.accountDeletion)
+	auth("DELETE /api/account", a.deleteAccount)
 	auth("GET /api/lists", a.listIndex)
 	auth("POST /api/lists", a.createList)
 	auth("GET /api/groups", a.groups)
@@ -241,6 +244,11 @@ func (a *app) createList(w http.ResponseWriter, r *http.Request, user account) {
 }
 
 func (a *app) gifts(w http.ResponseWriter, r *http.Request, tx *sql.Tx, id, owner int64, user account) {
+	values, err := listGifts(tx, id)
+	result(w, values, err)
+}
+
+func listGifts(tx *sql.Tx, id int64) ([]gift, error) {
 	rows, err := tx.Query(`SELECT g.id,g.recipient_id,r.name,g.name,g.price_cents,
    CASE WHEN COALESCE(f.wish_list,lower(g.category)='wish list') THEN 'Wish List' ELSE g.status END,
    g.giver,g.category,g.notes,g.gift_number,COALESCE(f.split_count,0),COALESCE(b.bundle_id,0)
@@ -255,7 +263,7 @@ func (a *app) gifts(w http.ResponseWriter, r *http.Request, tx *sql.Tx, id, owne
 	// Derive numbers from the same order the list displays. Keep imported
 	// labels separate so editing a gift never freezes its current position.
 	numberGifts(values)
-	result(w, values, err)
+	return values, err
 }
 
 func (a *app) setRecipientOrder(w http.ResponseWriter, r *http.Request, tx *sql.Tx, list, owner int64, user account) {
@@ -397,10 +405,14 @@ func (a *app) deleteGift(w http.ResponseWriter, r *http.Request, tx *sql.Tx, lis
 }
 
 func (a *app) shares(w http.ResponseWriter, r *http.Request, tx *sql.Tx, list, owner int64, user account) {
+	values, err := listShares(tx, list)
+	result(w, values, err)
+}
+
+func listShares(tx *sql.Tx, list int64) ([]share, error) {
 	rows, err := tx.Query(`SELECT u.username,s.role FROM shares s JOIN users u ON u.id=s.user_id
   WHERE s.list_id=? ORDER BY u.username`, list)
-	values, err := collect(rows, err, func(r *sql.Rows, v *share) error { return r.Scan(&v.Username, &v.Role) })
-	result(w, values, err)
+	return collect(rows, err, func(r *sql.Rows, v *share) error { return r.Scan(&v.Username, &v.Role) })
 }
 
 func (a *app) saveShare(w http.ResponseWriter, r *http.Request, tx *sql.Tx, list, owner int64, user account) {
