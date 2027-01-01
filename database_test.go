@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,5 +42,47 @@ func TestDatabaseSettings(t *testing.T) {
 		if err := a.db.QueryRow(`PRAGMA ` + pragma).Scan(&got); err != nil || got != want {
 			t.Errorf("%s is %q, want %q: %v", pragma, got, want, err)
 		}
+	}
+}
+
+func TestClearingOldSecretsIsRetried(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "christmas.db")
+	db, err := openDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &app{db: db}
+	version := func() (version int) {
+		t.Helper()
+		if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	if _, err := db.Exec(`PRAGMA busy_timeout=50`); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	reading, err := reader.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var users int
+	if err := reading.QueryRow(`SELECT count(*) FROM users`).Scan(&users); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.scrub(context.Background()); err == nil || version() != 0 {
+		t.Fatalf("a blocked clean-up counted as done: %v, version %d", err, version())
+	}
+	if err := reading.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.scrub(context.Background()); err != nil || version() != 1 {
+		t.Fatalf("the clean-up was not retried: %v, version %d", err, version())
 	}
 }
