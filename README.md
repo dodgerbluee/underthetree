@@ -23,7 +23,7 @@ SQLite data defaults to `christmas.db`. Set `DATA_DIR` to use a different direct
 
 Works with Authentik and other OpenID Connect providers. Usernames and passwords always keep working beside it, so a problem with the provider never locks everyone out.
 
-1. Set `PUBLIC_ORIGIN` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
+1. Set `PUBLIC_URL` to the HTTPS address of the app, such as `https://gifts.example.com`, and put an HTTPS reverse proxy in front of it.
 2. Open **Admin > Sign-in**, choose **Add provider** and copy the callback address into a confidential OAuth2/OpenID provider. Enable the authorization code flow and the `openid`, `profile` and `email` scopes, or change **Scopes** to what your provider offers. `openid` is always asked for. A provider that was set up before this field existed keeps `openid` and `profile`.
 3. Enter the provider's issuer address, client ID and client secret in the same window. **Test** checks all three without saving and without anyone signing in. It uses the saved secret only for the address and client ID it was saved with. Adding a provider, changing its address, client ID or secret, or turning it on asks for your own password.
 
@@ -63,7 +63,7 @@ GitHub Actions publishes `linux/amd64` and `linux/arm64` images to `ghcr.io/dodg
 
 The release number is built into the image and shown in the account menu. It comes from `VERSION`. If that version is already released, the build uses the next patch number, so edit `VERSION` only for a minor or major release.
 
-Set the stack's `PUBLIC_ORIGIN` to your HTTPS app URL and point your reverse proxy at the Docker host on port 8080.
+Set the stack's `PUBLIC_URL` to your HTTPS app URL and point your reverse proxy at the Docker host on port 8080.
 
 ```yaml
 services:
@@ -73,13 +73,15 @@ services:
     ports:
       - "8080:8080"
     environment:
-      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN to your HTTPS URL}"
+      PUBLIC_URL: "${PUBLIC_URL:?Set PUBLIC_URL to your HTTPS URL}"
     volumes:
       - christmas-data:/data
 
 volumes:
   christmas-data:
 ```
+
+Earlier versions called this variable `PUBLIC_ORIGIN`. That name still works, so an existing stack needs no change.
 
 Named volumes and bind mounts both work at `/data`. For a bind mount, replace `christmas-data:/data` with `/docker/underthetree:/data` and remove the top-level volume. The app runs as user 10001. On start, the container gives that user ownership of everything in `/data`, so use a folder that holds nothing else. If the container is not allowed to do that, it keeps running as root and says so in its log. With `cap_drop: ALL`, add `user: "10001:10001"` and give the folder to that user yourself with `chown -R 10001:10001`.
 

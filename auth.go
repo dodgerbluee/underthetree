@@ -41,14 +41,21 @@ type authConfig struct {
 }
 
 func (a *app) configureAuth(ctx context.Context) error {
-	a.auth.origin = strings.TrimRight(env("PUBLIC_ORIGIN", "http://127.0.0.1:8080"), "/")
+	// PUBLIC_ORIGIN is the name that earlier versions used.
+	name := "PUBLIC_URL"
+	address := env(name, "")
+	if address == "" {
+		name = "PUBLIC_ORIGIN"
+		address = env(name, "http://127.0.0.1:8080")
+	}
+	a.auth.origin = strings.TrimRight(address, "/")
 	origin, err := url.Parse(a.auth.origin)
 	if err != nil || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
-		return errors.New("PUBLIC_ORIGIN must be an origin such as https://gifts.example.com")
+		return errors.New(name + " must be an address without a path, such as https://gifts.example.com")
 	}
 	a.auth.secure = origin.Scheme == "https"
 	if !a.auth.secure && !(origin.Scheme == "http" && (origin.Hostname() == "localhost" || origin.Hostname() == "127.0.0.1" || origin.Hostname() == "::1")) {
-		return errors.New("PUBLIC_ORIGIN must use HTTPS outside localhost")
+		return errors.New(name + " must use HTTPS outside localhost")
 	}
 	if err := a.migrateLegacyAuth(ctx); err != nil {
 		return err

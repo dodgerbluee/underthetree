@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -43,6 +44,18 @@ func env(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func listenAddress() (string, error) {
+	address := env("ADDR", "127.0.0.1:8080")
+	_, port, err := net.SplitHostPort(address)
+	if err == nil {
+		_, err = net.LookupPort("tcp", port)
+	}
+	if err != nil {
+		return "", fmt.Errorf("ADDR must be a host and port such as 0.0.0.0:8080: %w", err)
+	}
+	return address, nil
 }
 
 func run() error {
@@ -103,12 +116,16 @@ func run() error {
 	if err := a.scrub(context.Background()); err != nil {
 		slog.Warn("Old secrets may still be readable in the database file", "error", err)
 	}
+	address, err := listenAddress()
+	if err != nil {
+		return err
+	}
 	root := env("WEB_DIR", "web/dist/gift-tracker/browser")
 	if _, err := os.Stat(filepath.Join(root, "index.html")); err != nil {
 		return fmt.Errorf("Angular build is missing at %s: %w", root, err)
 	}
 	server := &http.Server{
-		Addr:              env("ADDR", "127.0.0.1:8080"),
+		Addr:              address,
 		Handler:           a.handler(root),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second,
 	}
