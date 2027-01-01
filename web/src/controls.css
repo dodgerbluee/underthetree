@@ -120,6 +120,11 @@ input[type="checkbox"]:checked::after {
 }
 input[type="checkbox"]:disabled { opacity: .7; }
 .check-field:hover input[type="checkbox"]:not(:disabled):not(:checked) { border-color: var(--control-hover); }
+.switch-field { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-height: var(--control-size); cursor: pointer; }
+input[role="switch"] { place-items: center start; flex-basis: 2.5rem; width: 2.5rem; height: 1.5rem; padding: 0 .1875rem; border-radius: 1rem; border-color: var(--control-hover); background: var(--control-hover); }
+input[role="switch"]::after, input[role="switch"]:checked::after { content: ""; width: 1rem; height: 1rem; margin: 0; border: 0; border-radius: 50%; background: white; transform: none; }
+input[role="switch"]:checked { justify-items: end; }
+.switch-field:hover input[role="switch"]:checked:not(:disabled) { background: var(--primary-hover); }
 .check-group {
   display: grid;
   gap: .125rem;

@@ -1,20 +1,23 @@
-import { DatePipe } from '@angular/common';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink, RouterLinkActive } from '@angular/router';
-import { Account, Page, api, nameOf } from './core';
+import { CallbackAddress } from './callback-address';
+import { Account, Page, RequestError, api, nameOf } from './core';
 import { ConfirmModal, ModalActions, TrackerModal } from './ui';
 
 interface LoginSettings {
   revision: number; enabled: boolean; autoRegister: boolean;
-  name: string; issuer: string; clientId: string; hasSecret: boolean; callbackUrl: string;
+  name: string; issuer: string; clientId: string; scopes: string; hasSecret: boolean; callbackUrl: string;
 }
+/** `works` is null when the client ID and secret could not be checked. */
+interface ProviderCheck { works: boolean | null; reason: string }
 interface LogEntry { time: string; level: string; message: string; detail: string }
 
 @Component({
   selector: 'admin-page',
   changeDetection: ChangeDetectionStrategy.Eager,
-  imports: [DatePipe, FormsModule, RouterLink, RouterLinkActive, TrackerModal, ModalActions, ConfirmModal],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, RouterLink, RouterLinkActive, TrackerModal, ModalActions, ConfirmModal, CallbackAddress],
   templateUrl: './admin.html'
 })
 export class AdminPage extends Page implements OnInit, OnDestroy {
@@ -35,8 +38,9 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   form = this.blankUser();
   modal?: 'user' | 'provider';
   confirming?: 'delete' | 'disconnect' | 'remove-provider';
-  provider = { name: '', issuer: '', clientId: '', clientSecret: '', current: '', enabled: true, autoRegister: true };
-  tested = '';
+  provider = { name: '', issuer: '', clientId: '', clientSecret: '', scopes: '', current: '', enabled: true, autoRegister: false };
+  /** What Test found, shown beside it. */
+  tested?: { text: string; bad?: boolean };
   private timer?: ReturnType<typeof setInterval>;
 
   ngOnInit() {
@@ -81,10 +85,15 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   get needsPassword() { return this.form.admin && !this.editing?.admin || !!this.editing && !!this.form.password; }
 
   /** So does deciding which provider signs people in. */
-  get providerNeedsPassword() {
+  get providerNeedsPassword() { return this.providerMoved || this.provider.enabled && !this.login?.enabled; }
+
+  get passwordPurpose() {
+    return !this.login?.issuer ? 'add a provider' : this.providerMoved ? 'change where people sign in' : 'turn a provider on';
+  }
+
+  get providerMoved() {
     const { login, provider } = this;
-    return !!login && (provider.enabled && !login.enabled || !!provider.clientSecret
-      || provider.issuer.trim() !== login.issuer || provider.clientId.trim() !== login.clientId);
+    return !!login && (!!provider.clientSecret || provider.issuer.trim() !== login.issuer || provider.clientId.trim() !== login.clientId);
   }
 
   openUser(user?: Account) {
@@ -94,7 +103,7 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     this.modal = 'user';
   }
 
-  close() { this.modal = undefined; this.confirming = undefined; this.editing = undefined; this.error = ''; this.tested = ''; }
+  close() { this.modal = undefined; this.confirming = undefined; this.editing = undefined; this.error = ''; this.tested = undefined; }
   cancelConfirm() { this.confirming = undefined; this.error = ''; }
 
   saveUser() {
@@ -123,7 +132,6 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
       this.users = await api<Account[]>('/admin/users');
       this.editing = this.users.find(item => item.id === user.id);
       this.confirming = undefined;
-      if (this.editingSelf) await this.store.load();
     });
   }
 
@@ -131,23 +139,42 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
     const login = this.login;
     if (!login) return;
     this.error = '';
-    this.tested = '';
-    this.provider = { name: login.name, issuer: login.issuer, clientId: login.clientId, clientSecret: '', current: '',
-      enabled: login.issuer ? login.enabled : true, autoRegister: login.autoRegister };
+    this.tested = undefined;
+    const saved = login.issuer ? login : { name: '', enabled: true, autoRegister: false };
+    this.provider = { name: saved.name, issuer: login.issuer, clientId: login.clientId, clientSecret: '', scopes: login.scopes, current: '',
+      enabled: saved.enabled, autoRegister: saved.autoRegister };
     this.modal = 'provider';
   }
 
-  test(issuer: string, inModal = false) {
-    this.tested = '';
+  private async check(issuer: string, clientId: string, clientSecret = '') {
+    const { works, reason } = await api<ProviderCheck>('/admin/login/test', 'POST', { issuer: issuer.trim(), clientId: clientId.trim(), clientSecret });
+    return { text: works ? 'It works' : reason, bad: works === false };
+  }
+
+  testSaved(login: LoginSettings) {
     return this.act(async () => {
-      await api('/admin/login/test', 'POST', { issuer });
-      if (inModal) this.tested = 'The provider answered at this address.';
-      else this.toasts.show('The provider answered.');
+      const { text, bad } = await this.check(login.issuer, login.clientId);
+      this.toasts.show(login.name + (text === 'It works' ? ' works' : ': ' + text), bad);
+    });
+  }
+
+  /** Tests what is in the open form, saved or not. */
+  testForm() {
+    return this.act(async () => {
+      this.tested = { text: 'Testing…' };
+      try {
+        this.tested = await this.check(this.provider.issuer, this.provider.clientId, this.provider.clientSecret);
+      } catch (error) {
+        this.tested = undefined;
+        if (!(error instanceof Error) || error instanceof RequestError && error.status === 401) throw error;
+        this.tested = { text: error.message, bad: true };
+      }
     });
   }
 
   saveProvider(provider = this.provider) {
     return this.act(async () => {
+      this.tested = undefined;
       await api('/admin/login', 'PUT', { revision: this.login?.revision, ...provider });
       this.login = await api<LoginSettings>('/admin/login');
       this.close();
@@ -156,11 +183,11 @@ export class AdminPage extends Page implements OnInit, OnDestroy {
   }
 
   removeProvider() {
-    return this.saveProvider({ name: '', issuer: '', clientId: '', clientSecret: '', current: '', enabled: false, autoRegister: true });
+    return this.saveProvider({ name: '', issuer: '', clientId: '', clientSecret: '', scopes: '', current: '', enabled: false, autoRegister: false });
   }
 
   async copy(text: string) {
-    try { await navigator.clipboard.writeText(text); this.toasts.show('Address copied.'); }
+    try { await navigator.clipboard.writeText(text); this.toasts.show('Callback address copied'); }
     catch { this.toasts.show('Could not copy. Select the address and copy it yourself.', true); }
   }
 }

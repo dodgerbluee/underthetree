@@ -85,7 +85,7 @@ func discoverProvider(ctx context.Context, issuer string) (*oidc.Provider, error
 func (a *app) oauthConfig(s loginSettings, provider *oidc.Provider) oauth2.Config {
 	return oauth2.Config{
 		ClientID: s.ClientID, ClientSecret: s.Secret, Endpoint: provider.Endpoint(),
-		RedirectURL: a.auth.origin + oidcCallback, Scopes: []string{oidc.ScopeOpenID, "profile"},
+		RedirectURL: a.auth.origin + oidcCallback, Scopes: strings.Split(s.Scopes, ","),
 	}
 }
 
@@ -383,13 +383,13 @@ func (a *app) unlinkOwnSSO(w http.ResponseWriter, r *http.Request, user account)
 	if _, ok := a.confirmAccountPassword(w, r, user, input.Password); !ok {
 		return
 	}
-	a.unlinkSSO(w, r, user.ID)
+	a.unlinkSSO(w, r, user)
 }
 
-// unlinkSSO removes a user's SSO identities, provided they can still sign in with a password.
-func (a *app) unlinkSSO(w http.ResponseWriter, r *http.Request, userID int64) {
+// unlinkSSO removes your own SSO identities, provided you can still sign in with a password.
+func (a *app) unlinkSSO(w http.ResponseWriter, r *http.Request, user account) {
 	res, err := a.db.ExecContext(r.Context(), `DELETE FROM identities WHERE user_id=?
-  AND EXISTS(SELECT 1 FROM users WHERE id=? AND password IS NOT NULL)`, userID, userID)
+  AND EXISTS(SELECT 1 FROM users WHERE id=? AND password IS NOT NULL)`, user.ID, user.ID)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -400,11 +400,12 @@ func (a *app) unlinkSSO(w http.ResponseWriter, r *http.Request, userID int64) {
 		return
 	}
 	if removed > 0 {
+		slog.Info("Disconnected single sign-on", "username", user.Username, "by", user.Username)
 		w.WriteHeader(204)
 		return
 	}
 	var linked bool
-	if err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM identities WHERE user_id=?)`, userID).Scan(&linked); err != nil {
+	if err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM identities WHERE user_id=?)`, user.ID).Scan(&linked); err != nil {
 		serverError(w, err)
 		return
 	}
