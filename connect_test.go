@@ -140,6 +140,11 @@ func (c *connectTest) send(b *http.Client, method, path, body string, status int
 	c.Helper()
 	r, _ := http.NewRequest(method, c.url+path, strings.NewReader(body))
 	r.Header.Set("Origin", c.url)
+	for _, cookie := range b.Jar.Cookies(r.URL) {
+		if cookie.Name == sessionCookie && method != "GET" {
+			r.Header.Set("X-CSRF-Token", csrfToken(cookie.Value))
+		}
+	}
 	w, err := b.Do(r)
 	if err != nil {
 		c.Fatal(err)

@@ -1,5 +1,8 @@
 import { Injectable, inject } from '@angular/core';
+import { RequestError, api, identify } from './api';
 import { Toasts } from './ui';
+
+export { RequestError, api };
 
 export type Theme = 'system' | 'light' | 'dark';
 
@@ -12,24 +15,7 @@ export interface Session {
   user: Account | null; expiresAt: number; oidc: boolean; providerName: string; setup: boolean;
   /** A first single sign-on waiting for the password of the account that has its username. */
   connect: { username: string; refusal: string } | null;
-  version: string; sourceUrl: string;
-}
-
-export class RequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
-}
-
-export async function api<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
-  const upload = data instanceof Blob;
-  const response = await fetch('/api' + path, {
-    method,
-    ...(data === undefined ? {} : upload ? { body: data } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
-  }).catch(() => { throw new Error('Could not reach the server. Check your connection and try again.'); });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new RequestError(body.error || 'The request could not be completed.', response.status);
-  }
-  return response.status === 204 ? undefined as T : response.json();
+  version: string; sourceUrl: string; csrfToken: string;
 }
 
 export const nameOf = (user: Account) => user.displayName || user.username;
@@ -68,6 +54,7 @@ export class Store {
 
   async load() {
     const session = await api<Session>('/auth/session');
+    identify(session);
     this.avatarUrl = session.user?.hasAvatar ? '/api/account/avatar?v=' + Date.now() : '';
     if (session.user) this.taxRatePpm = (await api<{ ratePpm: number | null }>('/account/tax')).ratePpm;
     this.session = session;

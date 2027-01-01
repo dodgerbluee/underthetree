@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -122,5 +123,48 @@ func TestAdminsCannotRemoveEachOther(t *testing.T) {
 		if _, err := a.db.Exec(`UPDATE users SET instance_admin=1, disabled=0`); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestChangesNeedTheTokenOfTheSession(t *testing.T) {
+	a := testApp(t)
+	h := a.handler(t.TempDir())
+	robin, sam := signedIn(t, a, h, "robin"), signedIn(t, a, h, "sam")
+	tokenOf := func(cookie *http.Cookie) string {
+		t.Helper()
+		var session struct{ CSRFToken string }
+		if err := json.Unmarshal(request(t, h, "GET", "/api/auth/session", "", cookie, 200).Body.Bytes(), &session); err != nil {
+			t.Fatal(err)
+		}
+		return session.CSRFToken
+	}
+	if tokenOf(robin) == "" || tokenOf(robin) == tokenOf(sam) || tokenOf(nil) != "" {
+		t.Fatal("each session needs a token of its own, and nobody else gets one")
+	}
+	send := func(path, body, token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Origin", "https://gifts.test")
+		r.AddCookie(robin)
+		if token != "" {
+			r.Header.Set("X-CSRF-Token", token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	const family = `{"name":"Family"}`
+	for name, token := range map[string]string{"none": "", "made up": "x", "another person's": tokenOf(sam), "the cookie itself": robin.Value, "what the database holds": tokenHash(robin.Value)} {
+		for _, path := range []string{"/api/groups", "/api/auth/logout"} {
+			if w := send(path, family, token); w.Code != 403 || !strings.Contains(w.Body.String(), `"csrf"`) {
+				t.Errorf("%s with %s token: %d %s", path, name, w.Code, w.Body)
+			}
+		}
+	}
+	if w := send("/api/groups", family, tokenOf(robin)); w.Code != 201 {
+		t.Fatalf("the right token: %d %s", w.Code, w.Body)
+	}
+	// Signing in works from a page that holds an old cookie.
+	if w := send("/api/auth/login", `{"username":"sam","password":"`+memberPassword+`"}`, ""); w.Code != 204 {
+		t.Fatalf("signing in again: %d %s", w.Code, w.Body)
 	}
 }

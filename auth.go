@@ -108,6 +108,23 @@ func tokenHash(token string) string {
 	return base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
+// csrfToken is what a page must send with every change. The page cannot read the session
+// cookie, so it has to ask for this, which another site cannot do.
+func csrfToken(session string) string {
+	return tokenHash("csrf " + session)
+}
+
+// csrfAllowed checks a change for that token. Signing in goes without, because the page may
+// not have a session yet or may hold one that ended.
+func csrfAllowed(r *http.Request) bool {
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/auth/login", "POST /api/auth/setup", "POST /api/auth/oidc/connect", "DELETE /api/auth/oidc/connect":
+		return true
+	}
+	session, err := r.Cookie(sessionCookie)
+	return err != nil || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(csrfToken(session.Value))) == 1
+}
+
 func passwordLengthAllowed(password string) bool {
 	return len(password) <= 256 && utf8.RuneCountInString(password) >= 10
 }
@@ -245,8 +262,12 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/auth/session", func(w http.ResponseWriter, r *http.Request) {
 		user, err := a.currentUser(r)
 		var active *account
+		csrf := ""
 		if err == nil {
 			active = &user
+			if cookie, err := r.Cookie(sessionCookie); err == nil {
+				csrf = csrfToken(cookie.Value)
+			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			serverError(w, err)
 			return
@@ -271,7 +292,7 @@ func (a *app) registerAuth(mux *http.ServeMux) {
 			}
 		}
 		reply(w, 200, map[string]any{"user": active, "expiresAt": user.SessionExpires, "oidc": s.Enabled,
-			"providerName": s.Name, "connect": connect, "setup": setup, "version": version, "sourceUrl": sourceURL})
+			"providerName": s.Name, "connect": connect, "setup": setup, "version": version, "sourceUrl": sourceURL, "csrfToken": csrf})
 	})
 	mux.HandleFunc("POST /api/auth/login", a.loginPassword)
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {

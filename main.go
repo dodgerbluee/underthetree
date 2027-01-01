@@ -141,8 +141,14 @@ func (a *app) handler(root string) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
-			if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("Origin") != a.auth.origin {
+			changes := r.Method != "GET" && r.Method != "HEAD"
+			if changes && r.Header.Get("Origin") != a.auth.origin {
 				problem(w, 403, "Request origin does not match this app")
+				return
+			}
+			if changes && !csrfAllowed(r) {
+				// A page opened before an update has no token and shows this as it is.
+				reply(w, 403, map[string]string{"code": "csrf", "error": "This page is out of date. Copy anything you typed, then reload it."})
 				return
 			}
 		}
