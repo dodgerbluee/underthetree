@@ -162,7 +162,8 @@ body:has(.tracker-dialog[open]) { overflow: hidden; }
 .avatar-menu-version .icon { width: .875rem; height: .875rem; margin: 0; }
 .settings-heading h1 { font: 600 1.8rem/1.2 system-ui, sans-serif; }
 .settings-tabs { margin: .8rem 0 1.25rem; width: fit-content; max-width: 100%; }
-.settings-panel { padding: 1.4rem; overflow-x: auto; }
+/* Plain rows with hairlines, narrow enough to read from the name to its control. */
+.panel.settings-panel { max-width: 760px; margin-bottom: 2rem; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .settings-panel h2 { margin-bottom: 1rem; }
 .settings-card-heading, .settings-row, .settings-profile { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
 .settings-card-heading, .settings-row { justify-content: space-between; }
@@ -175,6 +176,13 @@ body:has(.tracker-dialog[open]) { overflow: hidden; }
 .settings-avatar { width: 64px; height: 64px; border-color: var(--border); }
 .settings-label { font-weight: 650; margin-bottom: .4rem; }
 .settings-help { font-size: .86rem; margin-top: .35rem; }
+.settings-row label[for] { font-size: inherit; font-weight: 700; }
+.field-error { margin-top: .35rem; color: var(--red); font-size: .86rem; }
+.unit-field { display: flex; align-items: center; gap: .4rem; }
+.unit-field input { width: 7rem; text-align: right; }
+picture-crop { display: grid; gap: .75rem; }
+.crop-canvas { width: min(100%, 15rem); aspect-ratio: 1; margin: auto; border: 1px solid var(--border); border-radius: 50%; cursor: move; touch-action: none; }
+input[type="range"] { padding: 0; accent-color: var(--primary-fill); }
 .item-list { list-style: none; margin: .5rem 0 0; padding: 0; }
 .item-list li { border-top: 1px solid var(--border); }
 .item-row { display: flex; align-items: center; gap: .75rem; width: 100%; min-height: 3.5rem; padding: .6rem .5rem; border: 0; background: none; color: inherit; text-align: left; }
@@ -197,7 +205,6 @@ body:has(.tracker-dialog[open]) { overflow: hidden; }
   .provider-test { flex-basis: 100%; }
   .dialog-heading { position: sticky; top: 0; background: var(--paper); z-index: 1; }
   .settings-tabs { flex-wrap: nowrap; overflow-x: auto; }
-  .settings-panel { padding: 1rem; }
   .settings-row > div { min-width: 0; }
 
 }

@@ -95,6 +95,10 @@ Versions before accounts had their own admin page read `AUTH_MODE` and `OIDC_*` 
 
 Keep the same volume when upgrading to retain users, gift lists, and sign-in settings. To import Excel, mount the file read-only into a one-off container alongside the same data volume and pass the container path to the `import` command.
 
+## Your data
+
+**Settings > Your data** exports your profile, your gift lists with their history, and your checklist as one JSON file. Lists that others share with you are left out, so the file never tells you what someone else plans to give. You can also delete your account there, unless you own gift lists or are the only administrator. An administrator can disable an account with gift lists instead, which keeps them.
+
 ## Sales tax
 
 Set your rate in **Settings > Gifts**. In a gift dialog, **Add tax** rounds the estimated tax to the nearest cent and updates the price before saving.
