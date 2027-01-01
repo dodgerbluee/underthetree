@@ -3,6 +3,7 @@ import {
   OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, inject
 } from '@angular/core';
 import { CanDeactivateFn } from '@angular/router';
+import { UiIcon } from './icon';
 
 @Injectable({ providedIn: 'root' })
 export class Toasts {
@@ -26,13 +27,14 @@ export class Toasts {
 @Component({
   selector: 'toast-list',
   changeDetection: ChangeDetectionStrategy.Eager,
+  imports: [UiIcon],
   template: `
     <div #list class="toasts" popover="manual">
       <div role="status">@for (item of toasts.items; track item.id) { @if (!item.bad) {
-        <p class="toast">{{ item.text }}<button type="button" class="toast-close" aria-label="Dismiss message" (click)="toasts.dismiss(item.id)">×</button></p>
+        <p class="toast">{{ item.text }}<button type="button" class="toast-close" aria-label="Dismiss message" (click)="toasts.dismiss(item.id)"><ui-icon name="close" /></button></p>
       } }</div>
       <div role="alert">@for (item of toasts.items; track item.id) { @if (item.bad) {
-        <p class="toast bad">{{ item.text }}<button type="button" class="toast-close" aria-label="Dismiss message" (click)="toasts.dismiss(item.id)">×</button></p>
+        <p class="toast bad">{{ item.text }}<button type="button" class="toast-close" aria-label="Dismiss message" (click)="toasts.dismiss(item.id)"><ui-icon name="close" /></button></p>
       } }</div>
     </div>`
 })
@@ -72,12 +74,13 @@ export const keepUnsavedEdits: CanDeactivateFn<unknown> = async () => {
 @Component({
   selector: 'tracker-modal',
   changeDetection: ChangeDetectionStrategy.Eager,
+  imports: [UiIcon],
   template: `
     <dialog #dialog [class]="'tracker-dialog ' + size" [attr.aria-label]="title" (cancel)="cancelled($event)" (close)="closedByBrowser($event)"
       (keydown.escape)="escape($event)" (pointerdown)="pressed = $event.target" (click)="backdrop($event)">
       <header class="dialog-heading">
         <div><h2>{{ title }}</h2>@if (description) { <p class="muted">{{ description }}</p> }</div>
-        <button class="icon-button" type="button" aria-label="Close dialog" [disabled]="busy" (click)="requestClose()">×</button>
+        <button class="icon-button" type="button" aria-label="Close dialog" [disabled]="busy" (click)="requestClose()"><ui-icon name="close" /></button>
       </header>
       <fieldset #body class="dialog-body" [disabled]="busy">
         @if (error && !actionRows) { <p class="message error dialog-message" role="alert">{{ error }}</p> }

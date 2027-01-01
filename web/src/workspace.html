@@ -2,20 +2,13 @@
   <button type="button" class="totals-toggle" (click)="totalsVisible = !totalsVisible"
     [attr.aria-label]="totalsVisible ? 'Hide all dollar totals' : 'Show all dollar totals'"
     [title]="totalsVisible ? 'Hide all dollar totals' : 'Show all dollar totals'">
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
-      <circle cx="12" cy="12" r="3"/>
-      @if (totalsVisible) { <path d="M3 3l18 18"/> }
-    </svg>
+    <ui-icon [name]="totalsVisible ? 'eye-off' : 'eye'" />
   </button>
 </ng-template>
 
 <ng-template #stockingBadge>
   <span class="stocking-badge" title="Stocking">
-    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
-      <rect x="7" y="2" width="10" height="4" rx="1"/>
-      <path d="M8 6v5H6a3.5 3.5 0 0 0 0 7h5a5 5 0 0 0 5-5V6M6 11q3 3 0 7m10-6q-4 0-4 5"/>
-    </svg>
+    <ui-icon name="stocking" />
     <span>Stocking</span>
   </span>
 </ng-template>
@@ -51,12 +44,12 @@
       <h1 id="checklist-heading">Christmas Checklist</h1>
       <div class="actions">
       <div class="year-control">
-        <button class="icon-button" aria-label="Previous year" [disabled]="busy || checklistYear <= 1900" (click)="loadChecklist(checklistYear - 1)">‹</button>
+        <button class="icon-button" aria-label="Previous year" [disabled]="busy || checklistYear <= 1900" (click)="loadChecklist(checklistYear - 1)"><ui-icon name="chevron-left" /></button>
         <input aria-label="Checklist year" #taskYear type="number" min="1900" max="9999" required [value]="checklistYear" [disabled]="busy"
           (change)="taskYear.validity.valid ? loadChecklist(taskYear.valueAsNumber) : taskYear.valueAsNumber = checklistYear">
-        <button class="icon-button" aria-label="Next year" [disabled]="busy || checklistYear >= 9999" (click)="loadChecklist(checklistYear + 1)">›</button>
+        <button class="icon-button" aria-label="Next year" [disabled]="busy || checklistYear >= 9999" (click)="loadChecklist(checklistYear + 1)"><ui-icon name="chevron-right" /></button>
       </div>
-        <button class="primary" [disabled]="busy" (click)="openTask()">＋ Add task</button>
+        <button class="primary" [disabled]="busy" (click)="openTask()"><ui-icon name="plus" />Add task</button>
       </div>
     </div>
     <div class="panel checklist-panel">
@@ -73,7 +66,7 @@
             </label>
             <span class="task-period" [class.yearly]="task.yearly">{{ task.yearly ? 'Yearly' : 'One-time' }}</span>
             <button class="task-remove" type="button" [attr.aria-label]="'Remove ' + task.name" title="Remove task" [disabled]="busy" (click)="removingTask = task">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+              <ui-icon name="trash" />
             </button>
           </li>
         } @empty {
@@ -112,7 +105,7 @@
             <button class="list-picker" type="button" #groupTrigger [disabled]="busy"
               [attr.aria-expanded]="groupMenuOpen" (click)="groupMenuOpen = !groupMenuOpen">
               <span>{{ list?.group || 'Gift lists' }}<span class="mobile-year"> · {{ year }}</span></span>
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              <ui-icon name="chevron-down" />
             </button>
           </h1>
           @if (groupMenuOpen) {
@@ -121,6 +114,7 @@
                 <button type="button" [attr.aria-current]="item.id === list?.id ? 'true' : null"
                   (click)="groupMenuOpen = false; groupTrigger.focus(); selectList(item)">
                   {{ item.group }}@if (item.role !== 'owner') { · {{ item.owner }} · {{ item.year }} }
+                  @if (item.id === list?.id) { <ui-icon name="check" /> }
                 </button>
               }
               @if (groupChoices.length) { <hr> }
@@ -132,24 +126,24 @@
           }
         </div>
           <div class="year-control">
-            <button type="button" class="icon-button" aria-label="Previous year" [disabled]="busy || year <= 1900" (click)="chooseYear(year - 1)">‹</button>
+            <button type="button" class="icon-button" aria-label="Previous year" [disabled]="busy || year <= 1900" (click)="chooseYear(year - 1)"><ui-icon name="chevron-left" /></button>
             <input id="year" aria-label="Year" #yearInput type="number" min="1900" max="9999" list="known-years" [value]="year" (change)="yearInput.validity.valid && yearInput.value && chooseYear(yearInput.valueAsNumber)" [disabled]="busy">
-            <button type="button" class="icon-button" aria-label="Next year" [disabled]="busy || year >= 9999" (click)="chooseYear(year + 1)">›</button>
+            <button type="button" class="icon-button" aria-label="Next year" [disabled]="busy || year >= 9999" (click)="chooseYear(year + 1)"><ui-icon name="chevron-right" /></button>
           </div>
           <datalist id="known-years">@for (option of years; track option) { <option [value]="option"></option> }</datalist>
         <div class="actions">
           @if (list?.role === 'owner') {
-            <button class="secondary share" #shareTrigger [disabled]="busy" (click)="showSharing(shareTrigger)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M5 11H3v10h18V11h-2"/></svg>Share</button>
+            <button class="secondary share" #shareTrigger [disabled]="busy" (click)="showSharing(shareTrigger)"><ui-icon name="share" />Share</button>
           }
           @if (canEdit) {
             @if (gifts.length) {
               <button class="secondary select-mode" [attr.aria-pressed]="selecting" [disabled]="busy" (click)="selecting ? stopSelecting() : selecting = true">
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3 3 7-7"/></svg>
+                <ui-icon name="checklist" />
                 Select<span class="screen-reader-only"> gifts</span>
               </button>
             }
             @if (!selecting) {
-              <button class="primary" [disabled]="busy" (click)="editGift()">＋ Add gift</button>
+              <button class="primary" [disabled]="busy" (click)="editGift()"><ui-icon name="plus" />Add gift</button>
             }
           }
         </div>
@@ -176,9 +170,9 @@
               <div class="toolbar-field">
                 <label for="year-options">Year</label>
                 <div class="year-control">
-                  <button type="button" class="icon-button" aria-label="Previous year" [disabled]="busy || year <= 1900" (click)="chooseYear(year - 1)">‹</button>
+                  <button type="button" class="icon-button" aria-label="Previous year" [disabled]="busy || year <= 1900" (click)="chooseYear(year - 1)"><ui-icon name="chevron-left" /></button>
                   <input id="year-options" #yearOptionsInput type="number" min="1900" max="9999" list="known-years" [value]="year" (change)="yearOptionsInput.validity.valid && yearOptionsInput.value && chooseYear(yearOptionsInput.valueAsNumber)" [disabled]="busy">
-                  <button type="button" class="icon-button" aria-label="Next year" [disabled]="busy || year >= 9999" (click)="chooseYear(year + 1)">›</button>
+                  <button type="button" class="icon-button" aria-label="Next year" [disabled]="busy || year >= 9999" (click)="chooseYear(year + 1)"><ui-icon name="chevron-right" /></button>
                 </div>
               </div>
               @if (giftSections.length > 1) {
@@ -196,9 +190,9 @@
                     <div class="order-row">
                       <span>{{ i + 1 }}. {{ section.name }}</span>
                       <button type="button" class="icon-button" [attr.aria-label]="'Move ' + section.name + ' up'"
-                        [disabled]="busy || $first" (click)="moveRecipient(section.id, i - 1)">↑</button>
+                        [disabled]="busy || $first" (click)="moveRecipient(section.id, i - 1)"><ui-icon name="arrow-up" /></button>
                       <button type="button" class="icon-button" [attr.aria-label]="'Move ' + section.name + ' down'"
-                        [disabled]="busy || $last" (click)="moveRecipient(section.id, i + 1)">↓</button>
+                        [disabled]="busy || $last" (click)="moveRecipient(section.id, i + 1)"><ui-icon name="arrow-down" /></button>
                     </div>
                   }
                   <span class="screen-reader-only" role="status">{{ orderMessage }}</span>
@@ -228,8 +222,8 @@
         @if (list; as active) {
           @if (active.role !== 'owner') { <p class="muted attribution">Shared by {{ active.owner }} · {{ active.role | titlecase }}</p> }
           <div class="list-summary">
-            <div><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 20v-2q0-4 7-4t7 4v2m0-16a4 4 0 0 1 0 8m3 3q3 1 3 5"/></svg><span>Recipients</span><strong>{{ giftSections.length }}</strong></div>
-            <div title="Excludes wish list and stocking items"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v9h14v-9M12 21V8C1 9 6-4 12 8c6-12 11 1 0 0Z"/></svg><span>Total gifts</span><strong>{{ giftCount(gifts) }}</strong></div>
+            <div><ui-icon name="people" /><span>Recipients</span><strong>{{ giftSections.length }}</strong></div>
+            <div title="Excludes wish list and stocking items"><ui-icon name="gift" /><span>Total gifts</span><strong>{{ giftCount(gifts) }}</strong></div>
             <div class="total-value">
               <span>Total value</span><ng-container *ngTemplateOutlet="totalsToggle" />
               <strong aria-live="polite">{{ totalsVisible ? (total(gifts) | currency) : '••••' }}</strong>
@@ -393,7 +387,7 @@
                     }
                   }
                   <div class="actions">
-                    <button class="secondary" type="button" [disabled]="gift.recipients.length >= 20" (click)="addRecipient(gift)">+ Add recipient</button>
+                    <button class="secondary" type="button" [disabled]="gift.recipients.length >= 20" (click)="addRecipient(gift)"><ui-icon name="plus" />Add recipient</button>
                     @if (gift.recipients.length > 1) {
                       <div class="segmented-control" role="group" aria-label="Price distribution">
                         <button type="button" [attr.aria-pressed]="gift.distribution === 'split'" (click)="gift.distribution = 'split'">Split</button>
@@ -502,11 +496,7 @@
                     (keydown)="reorderRecipientKey($event, section.id, i)"
                     (pointerdown)="startRecipientTouch($event, section.id)" (pointermove)="hoverRecipientTouch($event)"
                     (pointerup)="endRecipientTouch($event)" (pointercancel)="$event.pointerType !== 'mouse' && endRecipientDrag()">
-                    <svg width="14" height="22" viewBox="0 0 14 22" fill="currentColor" aria-hidden="true">
-                      <circle cx="4" cy="4" r="1.8"/><circle cx="10" cy="4" r="1.8"/>
-                      <circle cx="4" cy="11" r="1.8"/><circle cx="10" cy="11" r="1.8"/>
-                      <circle cx="4" cy="18" r="1.8"/><circle cx="10" cy="18" r="1.8"/>
-                    </svg>
+                    <ui-icon name="grip" />
                   </button>
                 }
                 <gift-ornament [index]="section.ornament"/>
@@ -521,7 +511,7 @@
                       (change)="toggleSelection(section.rows, all.checked)">
                   </label>
                 } @else if (canEdit) {
-                  <button class="add-person" [attr.data-focus-key]="'add-' + section.id" [attr.aria-label]="'Add gift for ' + section.name" [disabled]="busy" (click)="editGift(undefined, section.name)">+</button>
+                  <button class="add-person" [attr.data-focus-key]="'add-' + section.id" [attr.aria-label]="'Add gift for ' + section.name" [disabled]="busy" (click)="editGift(undefined, section.name)"><ui-icon name="plus" /></button>
                 }
               </div>
               <table class="gift-table" [attr.aria-labelledby]="'recipient-' + section.id">
@@ -547,7 +537,7 @@
                             (dragstart)="startGiftDrag($event, gift)" (dragend)="endGiftDrag()" (keydown)="reorderWithKey($event, gift)"
                             (pointerdown)="startTouchDrag($event, gift)" (pointermove)="hoverTouchGift($event)"
                             (pointerup)="endTouchDrag($event)" (pointercancel)="cancelTouchDrag($event)"
-                            (lostpointercapture)="cancelTouchDrag($event)">⠿</button>
+                            (lostpointercapture)="cancelTouchDrag($event)"><ui-icon name="grip" /></button>
                         }
                         <div class="gift-info">
                           <div class="gift-title">
@@ -560,7 +550,7 @@
                                 </button>
                               } @else {
                                 @if (gift.splitCount > 1) {
-                                  <span class="split-mark" role="img" [attr.aria-label]="'Split across ' + gift.splitCount + ' recipients'" [title]="'Split across ' + gift.splitCount + ' recipients'">⇆</span>
+                                  <span class="split-mark" role="img" [attr.aria-label]="'Split across ' + gift.splitCount + ' recipients'" [title]="'Split across ' + gift.splitCount + ' recipients'"><ui-icon name="split" /></span>
                                 }
                                 @if (canEdit && !selecting) {
                                   <button type="button" class="gift-edit" [attr.data-focus-key]="'gift-' + gift.id" [disabled]="busy" (click)="editGift(gift)">{{ gift.name }}</button>
@@ -598,7 +588,7 @@
             <gift-ornament [index]="0"/>
             <h2>Start your {{ year }} gift list</h2>
             <p>Add a group like Family, then enter a gift for each recipient.</p>
-            <button #startGroup class="primary" [disabled]="busy" (click)="openCreateGroup(startGroup)">＋ Add group</button>
+            <button #startGroup class="primary" [disabled]="busy" (click)="openCreateGroup(startGroup)"><ui-icon name="plus" />Add group</button>
           </section>
         }
       </div>

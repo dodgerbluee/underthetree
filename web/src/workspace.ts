@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, Component, OnInit, inject } from '@angular/cor
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { Page, RequestError, api } from './core';
+import { UiIcon } from './icon';
 import { GiftOrnament } from './ornament';
 import { ConfirmModal, ModalActions, TrackerModal } from './ui';
 
@@ -78,7 +79,7 @@ class GiftChanges {
 @Component({
   selector: 'gift-workspace',
   changeDetection: ChangeDetectionStrategy.Eager,
-  imports: [CommonModule, FormsModule, TrackerModal, ModalActions, ConfirmModal, GiftOrnament],
+  imports: [CommonModule, FormsModule, TrackerModal, ModalActions, ConfirmModal, GiftOrnament, UiIcon],
   templateUrl: './workspace.html'
 })
 export class Workspace extends Page implements OnInit {
